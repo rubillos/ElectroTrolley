@@ -22,6 +22,8 @@
 //
 // Available controls:
 //
+// - Motor max speed (0-100%)
+//
 // - Motor on/off
 // - Motor speed
 // - Motor direction
@@ -30,6 +32,10 @@
 //
 // - Sound on/off
 // - Sound volume
+//
+// - Lighting
+//   - On/off
+//   - Brightness
 //
 // - Upper light strip (16 pixels)
 //   - While the trolley is moving the upper lights are green with a red pixel cycling from front to back in the direction of travel.
@@ -56,8 +62,7 @@ constexpr const char* modelName = "ElectroTrolley-ESP32";
 //--------------------------------------------
 
 bool soundOn = true;
-bool cycleMotor = true;
-bool motorPower = true;
+bool autoMode = false;
 
 //--------------------------------------------
 
@@ -181,17 +186,24 @@ typedef struct {
 	};
 } TrolleyPixel;
 
+constexpr uint8_t numPixelChannels = sizeof(TrolleyPixel) / sizeof(uint8_t);
+
 TrolleyPixel RGBPixel(uint8_t r, uint8_t g, uint8_t b, uint8_t w=0) {
 	TrolleyPixel pixel;
+
 	pixel.r = r;
 	pixel.g = g;
 	pixel.b = b;
 	pixel.w = w;
+	
 	return pixel;
 }
 
 TrolleyPixel colorBlack = RGBPixel(0, 0, 0);
 TrolleyPixel colorInterior = RGBPixel(0, 0, 0, 255);
+
+TrolleyPixel colorForward = RGBPixel(0, 0, 0, 255);
+TrolleyPixel colorStopped = RGBPixel(255, 0, 0);
 
 constexpr float gammaLED = 2.4f;
 
@@ -203,7 +215,7 @@ Pixel lightStrip(pinPixelStripRGBW, "GRBW");
 Pixel::Color lightStripPixels[pixelStripCount];
 
 void buildGammaTable() {
-	for (int i=0; i<256; i++) {
+	for (auto i=0; i<256; i++) {
 		gammaTable[i] = (uint8_t)(pow((float)i / 255.0f, gammaLED) * (float)ledBrightness + 0.5f);
 	}
 }
@@ -224,13 +236,13 @@ void updateStrip() {
 
 void clearStrip() {
 	for (auto i=0; i<pixelStripCount; i++) {
-		trolleyPixels[i] = RGBPixel(0, 0, 0);
+		trolleyPixels[i] = colorBlack;
 	}
 }
 
 void setDirectionPixels(bool forward, bool reverse) {
-	trolleyPixels[forwardPixelIndex] = forward ? RGBPixel(0, 0, 0, 255) : RGBPixel(255, 0, 0);
-	trolleyPixels[reversePixelIndex] = reverse ? RGBPixel(0, 0, 0, 255) : RGBPixel(255, 0, 0);
+	trolleyPixels[forwardPixelIndex] = forward ? colorForward : colorStopped;
+	trolleyPixels[reversePixelIndex] = reverse ? colorForward : colorStopped;
 }
 
 void setPixelRange(TrolleyPixel color, uint8_t startIndex, uint8_t count = 1) {
@@ -268,7 +280,7 @@ TrolleyPixel mixColors(TrolleyPixel color1, TrolleyPixel color2, float fraction)
 	uint8_t mul2 = (uint8_t)(fraction * 255.0f);
 	uint8_t mul1 = 255 - mul2;
 
-	for (auto i=0; i<4; i++) {
+	for (auto i=0; i<numPixelChannels; i++) {
 		mixedColor.col[i] = (uint8_t)((color1.col[i] * mul1 + color2.col[i] * mul2) / 255);
 	}
 
@@ -410,7 +422,7 @@ void updateUpperPixelAnimation() {
 	setUpperPixels(upperPixelColor);
 
 	if (currentSpeed != 0) {
-		pixelIndex += currentSpeed / motorFullScale * upperPixelSpeedFactor;
+		pixelIndex += currentSpeed / 100.0f * upperPixelSpeedFactor;
 		if (pixelIndex >= topStripPixelCount / upperPixelCount) {
 			pixelIndex -= topStripPixelCount / upperPixelCount;
 		}
@@ -418,7 +430,7 @@ void updateUpperPixelAnimation() {
 			pixelIndex += topStripPixelCount / upperPixelCount;
 		}
 
-		float width = 3.0f * abs(currentSpeed) / motorFullScale;
+		float width = 3.0f * abs(currentSpeed) / 100.0f;
 
 		for (auto i=-1; i<=upperPixelCount; i++) {
 			setUpperPixel(upperDotColor, pixelIndex + i * topStripPixelCount / upperPixelCount, width);
@@ -429,19 +441,17 @@ void updateUpperPixelAnimation() {
 //--------------------------------------------
 
 void updateMotorPWM() {
-	if (motorPower) {
-		if (currentSpeed > 0) {
-			motorForward.set(currentSpeed);
-			motorReverse.set(0);
-		}
-		else if (currentSpeed < 0) {
-			motorForward.set(0);
-			motorReverse.set(-currentSpeed);
-		}
-		else {
-			motorForward.set(0);
-			motorReverse.set(0);
-		}
+	if (currentSpeed > 0) {
+		motorForward.set(currentSpeed / 100.0f * motorFullScale);
+		motorReverse.set(0);
+	}
+	else if (currentSpeed < 0) {
+		motorForward.set(0);
+		motorReverse.set(-currentSpeed / 100.0f * motorFullScale);
+	}
+	else {
+		motorForward.set(0);
+		motorReverse.set(0);
 	}
 	setDirectionPixels(currentSpeed > 0, currentSpeed < 0);
 }
@@ -475,11 +485,11 @@ void updateMotorSpeed() {
 void setMotorSpeed(float speed, bool immediate=false) {
 	SerPrintf("Set Motor Speed: %.2f%s\n", speed, immediate ? " (immediate)" : "");
 
-	if (speed > motorFullScale) {
-		speed = motorFullScale;
+	if (speed > 100.0f) {
+		speed = 100.0f;
 	}
-	else if (speed < -motorFullScale) {
-		speed = -motorFullScale;
+	else if (speed < -100.0f) {
+		speed = -100.0f;
 	}
 
 	if (soundOn) {
@@ -501,16 +511,32 @@ void setMotorSpeed(float speed, bool immediate=false) {
 
 //--------------------------------------------
 
-constexpr uint16_t magnetThreshold = 1000;
+uint16_t magnetAverage = 1000;
 
 bool isMagnetDetected() {
 	static bool lastMagnetDetected = false;
-	uint16_t sensorValue = analogRead(pinHallSensor);
-	bool magnetDetected = sensorValue >= magnetThreshold;
+	int16_t sensorValue = analogRead(pinHallSensor);
+	bool magnetDetected = abs(sensorValue - magnetAverage) > 200;
+	bool newMagnet = magnetDetected && !lastMagnetDetected;
 
-	SerPrintf("Magnet Sensor: %d (%s)\n", sensorValue, magnetDetected ? "Detected" : "Not Detected");
+	lastMagnetDetected = magnetDetected;
 
-	return magnetDetected;
+	// SerPrintf("Magnet Sensor: %d (%s)\n", sensorValue, magnetDetected ? "Detected" : "Not Detected");
+
+	return newMagnet;
+}
+
+void calibrateMagnetSensor() {
+	uint32_t sum = 0;
+	const uint16_t sampleCount = 10;
+
+	for (uint16_t i=0; i<sampleCount; i++) {
+		sum += analogRead(pinHallSensor);
+		delay(10);
+	}
+
+	magnetAverage = sum / sampleCount;
+	SerPrintf("Magnet Sensor Calibration: Average=%d\n", magnetAverage);
 }
 
 //--------------------------------------------
@@ -562,13 +588,132 @@ void flashIndicator(uint32_t color, uint16_t count, uint16_t period) {
 
 //--------------------------------------------
 
-// RVShade* shade;
+struct Switch_Auto : Service::Switch {
+	SpanCharacteristic *on;
+
+	Switch_Auto() : Service::Switch() {
+		new Characteristic::Name("Auto Mode");
+		on = new Characteristic::On(false);
+	}
+
+	bool update() {
+		autoMode = (bool)on->getNewVal();
+		SerPrintf("Auto Mode: %s\n", autoMode ? "On" : "Off");
+		return true;
+	}
+	void off() {
+		on->setVal(false);
+		autoMode = false;
+	}
+};
+
+Switch_Auto *switchAuto = NULL;
+
+//--------------------------------------------
+
+struct Sound_Control : Service::LightBulb {
+	SpanCharacteristic *on;
+	SpanCharacteristic *volume;
+
+	Sound_Control() : Service::LightBulb() {
+		new Characteristic::Name("Sound");
+		on = new Characteristic::On(true);
+		volume = new Characteristic::Brightness(100, true);
+		update();
+	}
+
+	bool update() {
+		soundOn = (bool)on->getNewVal();
+		float value = pow(10, volume->getNewVal<float>() / 100.0) / 10.0;
+		SerPrintf("Sound: %s, Volume: %.2f\n", soundOn ? "On" : "Off", value);
+		audioOut->SetGain(value);
+		return true;
+	}
+};
+
+//--------------------------------------------
+
+struct Light_Control : Service::LightBulb {
+	SpanCharacteristic *on;
+	SpanCharacteristic *brightness;
+
+	Light_Control() : Service::LightBulb() {
+		new Characteristic::Name("Lighting");
+		on = new Characteristic::On(true);
+		brightness = new Characteristic::Brightness(50, true);
+		update();
+	}
+
+	bool update() {
+		uint16_t brightnessVal = on->getNewVal<bool>() * (brightness->getNewVal<float>() / 100.0f * 50);
+		
+		if (brightnessVal != ledBrightness) {
+			SerPrintf("LED Brightness: %d\n", brightnessVal);
+			setLEDBrightness(brightnessVal);
+			updateStrip();
+		}
+		return true;
+	}
+};
+
+//--------------------------------------------
+
+struct Motor_MaxSpeed : Service::LightBulb {
+	SpanCharacteristic *on;
+	SpanCharacteristic *brightness;
+
+	Motor_MaxSpeed() : Service::LightBulb() {
+		new Characteristic::Name("Motor Max Speed");
+		on = new Characteristic::On(true);
+		brightness = new Characteristic::Brightness(50, true);
+		update();
+	}
+
+	bool update() {
+		motorFullScale = brightness->getNewVal<float>();
+		SerPrintf("Motor Max Speed: %.2f\n", motorFullScale);
+		updateMotorPWM();
+		return true;
+	}
+	void loop() {
+		if (!on->getVal<bool>()) {
+			on->setVal(false);
+		}
+	}
+};
+
+//--------------------------------------------
+
+struct Motor_Control : Service::Fan {
+	SpanCharacteristic *active;
+	SpanCharacteristic *speed;
+	SpanCharacteristic *direction;
+
+	Motor_Control() : Service::Fan() {
+		new Characteristic::Name("Motor");
+		active = new Characteristic::Active(false);
+		speed = new Characteristic::RotationSpeed(100, true);
+		direction = new Characteristic::RotationDirection(true);
+	}
+
+	bool update() {
+		switchAuto->off();
+		setMotorSpeed(active->getNewVal() * (direction->getNewVal() == 1 ? 1.0f : -1.0f) * (float)speed->getNewVal());
+		return true;
+	}
+};
+
+//--------------------------------------------
 
 void createDevices() {
 	SPAN_ACCESSORY();   // create Bridge
 
 	SPAN_ACCESSORY(accessoryName);
-		// shade = new RVShade();
+		switchAuto = new Switch_Auto();
+		new Motor_Control();
+		new Sound_Control();
+		new Light_Control();
+		new Motor_MaxSpeed();
 }
 
 //--------------------------------------------
@@ -608,16 +753,7 @@ void setup() {
 	clearStrip();
 	updateStrip();
 
-	SerPrintf("Init HomeSpan...\n");
-	homeSpan.setSketchVersion(versionString);
-	homeSpan.setConnectionCallback(wifiReady);
-	homeSpan.setStatusCallback(statusChanged);
-	// homeSpan.enableWebLog(50);
-	homeSpan.setSerialInputDisable(true);
-	homeSpan.begin(Category::Bridges, displayName, DEFAULT_HOST_NAME, modelName);
-
-	SerPrintf("Create devices...\n");
-	createDevices();
+	calibrateMagnetSensor();
 
 	SerPrintf("Setup Audio.\n");
 	audioOut = new AudioOutputI2S();
@@ -627,6 +763,17 @@ void setup() {
 
 	soundBell1 = new AudioFileSourcePROGMEM(bell_1_wav, sizeof(bell_1_wav));
 	soundBell2 = new AudioFileSourcePROGMEM(bell_2_wav, sizeof(bell_2_wav));
+
+	SerPrintf("Init HomeSpan...\n");
+	homeSpan.setSketchVersion(versionString);
+	homeSpan.setConnectionCallback(wifiReady);
+	homeSpan.setStatusCallback(statusChanged);
+	// homeSpan.enableWebLog(50);
+	// homeSpan.setSerialInputDisable(true);
+	homeSpan.begin(Category::Bridges, displayName, DEFAULT_HOST_NAME, modelName);
+
+	SerPrintf("Create devices...\n");
+	createDevices();
 
 	SerPrintf("Init complete.\n");
 
@@ -639,12 +786,6 @@ void loop() {
 
 	uint64_t now = millis64();
 
-	// static uint64_t lastPassengerUpdate = 0;
-	// if (now > lastPassengerUpdate + 8000) {
-	// 	lastPassengerUpdate = now;
-	// 	initializePassengers();
-	// }
-
 	static uint64_t lastStripUpdate = 0;
 	if (now > lastStripUpdate + stripUpdatePeriodMS) {
 		lastStripUpdate = now;
@@ -655,7 +796,7 @@ void loop() {
 
 	static uint64_t lastMotorUpdate = 0;
 	static int8_t motorState = 3;
-	if (cycleMotor && !passengersMoving() && now > lastMotorUpdate + 8000) {
+	if (autoMode && !passengersMoving() && now > lastMotorUpdate + 8000) {
 		lastMotorUpdate = now;
 		motorState = (motorState + 1) % 4;
 		SerPrintf("Motor State: %d\n", motorState);
@@ -665,10 +806,10 @@ void loop() {
 				setMotorSpeed(0);
 				break;
 			case 1:
-				setMotorSpeed(motorFullScale);
+				setMotorSpeed(100);
 				break;
 			case 3:
-				setMotorSpeed(-motorFullScale);
+				setMotorSpeed(-100);
 				break;
 		}
 	}
@@ -682,12 +823,12 @@ void loop() {
 		}
 	}
 
-	// static uint64_t lastSensorCheck = 0;
-	// if (now > lastSensorCheck + 500) {
-	// 	lastSensorCheck = now;
-	// 	if (isMagnetDetected()) {
-	// 		SerPrintf("Magnet detected!\n");
-	// 	}
-	// }
+	static uint64_t lastSensorCheck = 0;
+	if (now > lastSensorCheck + 500) {
+		lastSensorCheck = now;
+		if (isMagnetDetected()) {
+			SerPrintf("Magnet detected!\n");
+		}
+	}
 }
 
