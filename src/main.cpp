@@ -441,17 +441,17 @@ void updateUpperPixelAnimation() {
 //--------------------------------------------
 
 void updateMotorPWM() {
-	if (currentSpeed > 0) {
+	if (currentSpeed > 0.0f) {
 		motorForward.set(currentSpeed / 100.0f * motorFullScale);
 		motorReverse.set(0);
 	}
-	else if (currentSpeed < 0) {
+	else if (currentSpeed < 0.0f) {
 		motorForward.set(0);
 		motorReverse.set(-currentSpeed / 100.0f * motorFullScale);
 	}
 	else {
-		motorForward.set(0);
-		motorReverse.set(0);
+		motorForward.set(0.0f);
+		motorReverse.set(0.0f);
 	}
 	setDirectionPixels(currentSpeed > 0, currentSpeed < 0);
 }
@@ -485,12 +485,7 @@ void updateMotorSpeed() {
 void setMotorSpeed(float speed, bool immediate=false) {
 	SerPrintf("Set Motor Speed: %.2f%s\n", speed, immediate ? " (immediate)" : "");
 
-	if (speed > 100.0f) {
-		speed = 100.0f;
-	}
-	else if (speed < -100.0f) {
-		speed = -100.0f;
-	}
+	speed = constrain(speed, -homeKitFullScale, homeKitFullScale);
 
 	if (soundOn) {
 		if ((speed != 0 && targetSpeed == 0) || (speed > 0 && targetSpeed < 0) || (speed < 0 && targetSpeed > 0)) {
@@ -648,7 +643,6 @@ struct Light_Control : Service::LightBulb {
 		uint16_t brightnessVal = on->getNewVal<bool>() * (brightness->getNewVal<float>() / 100.0f * 50);
 		
 		if (brightnessVal != ledBrightness) {
-			SerPrintf("LED Brightness: %d\n", brightnessVal);
 			setLEDBrightness(brightnessVal);
 			updateStrip();
 		}
@@ -671,7 +665,6 @@ struct Motor_MaxSpeed : Service::LightBulb {
 
 	bool update() {
 		motorFullScale = brightness->getNewVal<float>();
-		SerPrintf("Motor Max Speed: %.2f\n", motorFullScale);
 		updateMotorPWM();
 		return true;
 	}
@@ -823,12 +816,12 @@ void loop() {
 		}
 	}
 
-	static uint64_t lastSensorCheck = 0;
-	if (now > lastSensorCheck + 500) {
-		lastSensorCheck = now;
-		if (isMagnetDetected()) {
-			SerPrintf("Magnet detected!\n");
-		}
-	}
+	// static uint64_t lastSensorCheck = 0;
+	// if (now > lastSensorCheck + 500) {
+	// 	lastSensorCheck = now;
+	// 	if (isMagnetDetected()) {
+	// 		SerPrintf("Magnet detected!\n");
+	// 	}
+	// }
 }
 
