@@ -11,8 +11,12 @@
 #include "AudioGeneratorWAV.h"
 #include "AudioGeneratorMP3.h"
 #include "AudioOutputI2S.h"
-#include "AudioOutputMixer.h"
+#include "AudioOutputMixerWithStop.h"
 #include "AudioOutputFFT.h"
+
+//--------------------------------------------
+
+#define SHOW_STATUS
 
 //--------------------------------------------
 
@@ -132,7 +136,7 @@ float lastTargetSpeed = 0.0;
 
 void initFS() {
 	if (!SPIFFS.begin()) {
-		SerPrintf("SPIFFS Mount Failed\n");
+		SerPrintf("*** SPIFFS Mount Failed\n");
 	}
 }
 
@@ -145,6 +149,12 @@ enum SoundChannelType {
 	mixerInputCount
 };
 
+constexpr const char* soundChannelNames[mixerInputCount] = {
+	"SoundFX1",
+	"SoundFX2",
+	"Music"
+};
+
 enum AudioFileEnum {
 	audioFileDing1,
 	audioFileDing2,
@@ -155,6 +165,8 @@ enum AudioFileEnum {
 	audioFileSiren,
 	audioFileBelieve,
 	audioFileSweep,
+	audioFileThunder,
+	audioFileRain,
 
 	audioFileCount
 };
@@ -174,13 +186,15 @@ AudioFileRec audioFilesList[audioFileCount] = {
 	{ "/siren.mp3", soundChannelMusic },
 	{ "/believe.mp3", soundChannelMusic },
 	{ "/log-sweep.mp3", soundChannelMusic },
+	{ "/thunder.wav", soundChannelSFX2 },
+	{ "/heavy-rain.mp3", soundChannelMusic },
 };
 
 constexpr uint32_t mixerSampleCount = 64;
 
 AudioOutputI2S* audioI2S = NULL;
 AudioOutputFFT* audioFFT = NULL;
-AudioOutputMixer* mixer = NULL;
+AudioOutputMixerWithStop* mixer = NULL;
 AudioOutput* audioOuts[mixerInputCount] = { NULL };
 AudioGenerator* audioGens[mixerInputCount] = { NULL };
 AudioFileSource* audioFiles[mixerInputCount] = { NULL };
@@ -218,6 +232,7 @@ void playSound(const char* soundFileName, SoundChannelType channel, float volume
 				setVolume(volume, channel);
 			}
 			else {
+				SerPrintf("Failed to start audio generator for file: %s\n", soundFileName);
 				audioOuts[channel]->stop();
 				audioFiles[channel]->close();
 			}
@@ -230,7 +245,21 @@ void playSound(const char* soundFileName, SoundChannelType channel, float volume
 
 void playSound(AudioFileEnum soundIndex, float volume = 1.0f) {
 	if (soundIndex<audioFileCount) {
+		// SerPrintf("Play sound: %s, channel: %d, volume: %.2f\n", audioFilesList[soundIndex].name, audioFilesList[soundIndex].channel, volume);
 		playSound(audioFilesList[soundIndex].name, audioFilesList[soundIndex].channel, volume);
+	}
+}
+
+void updateAudio() {
+	for (auto i=0; i<mixerInputCount; i++) {
+		if (audioGens[i]->isRunning()) {
+			if (!audioGens[i]->loop()) {
+				SerPrintf("Generator %s finished.\n", soundChannelNames[i]);
+				audioGens[i]->stop();
+				audioOuts[i]->stop();
+				audioFiles[i]->close();
+			}
+		}
 	}
 }
 
@@ -242,6 +271,8 @@ enum ThemeType {
 	Theme_Holidays,
 	Theme_Party,
 	Theme_Spooky,
+	Theme_Storm,
+	Theme_Space,
 	Theme_Emergency,
 };
 
@@ -252,6 +283,20 @@ uint16_t lightingTheme = Theme_Basic;
 constexpr uint16_t stripUpdateRate = 30;
 constexpr uint32_t stripUpdatePeriodMS = 1000 / stripUpdateRate;
 constexpr uint8_t numPixelChannels = 4;
+
+constexpr uint16_t stormUpdateRate = 100;
+constexpr uint32_t stormUpdatePeriodMS = 1000 / stormUpdateRate;
+
+//--------------------------------------------
+
+uint32_t updatePeriod() {
+	if (lightingTheme == Theme_Storm) {
+		return stormUpdatePeriodMS;
+	}
+	return stripUpdatePeriodMS;
+}
+
+//--------------------------------------------
 
 struct TrolleyPixel {
 	union {
@@ -356,8 +401,11 @@ TrolleyPixel* getLowerPixel(uint16_t index) {
 }
 
 void setPixelRange(TrolleyPixel color, uint16_t startIndex, uint16_t count = 1) {
-	for (auto i=startIndex; i<startIndex+count; i++) {
-		trolleyPixels[i] = color;
+	if (startIndex < pixelStripCount) {
+		count = min((int)count, pixelStripCount - startIndex);
+		for (auto i=startIndex; i<startIndex+count; i++) {
+			trolleyPixels[i] = color;
+		}
 	}
 }
 
@@ -370,7 +418,10 @@ void setLowerPixels(TrolleyPixel color, uint16_t startIndex = 0, uint16_t count 
 }
 
 void clearRange(uint16_t startIndex, uint16_t count) {
-	setPixelRange(colorBlack, startIndex, count);
+	if (startIndex < pixelStripCount) {
+		count = min((int)count, pixelStripCount - startIndex);
+		setPixelRange(colorBlack, startIndex, count);
+	}
 }
 
 void clearUpperPixels() {
@@ -416,13 +467,13 @@ void setPixel(TrolleyPixel color, int16_t index) {
 }
 
 void setPixel(TrolleyPixel color, int16_t index, int16_t minIndex, int16_t maxIndex) {
-	if (index >= minIndex && index < maxIndex) {
+	if (index >= 0 && index >= minIndex && index < maxIndex && index < pixelStripCount) {
 		trolleyPixels[index] = color;
 	}
 }
 
 void setPixelWithOpacity(TrolleyPixel color, int16_t index, float opacity, int16_t minIndex, int16_t maxIndex) {
-	if (index >= minIndex && index < maxIndex) {
+	if (index >= 0 && index >= minIndex && index < maxIndex && index < pixelStripCount) {
 		if (opacity == 1.0f) {
 			trolleyPixels[index] = color;
 		}
@@ -727,6 +778,8 @@ constexpr size_t emergencyLightCount = sizeof(emergencyLights) / sizeof(*emergen
 int16_t emergencyLightIndex = -1;
 int16_t emergencyLightDelay = 0;
 
+float stormDim = 0.0f;
+
 constexpr float rainbowSpeedFactor = 11.0f;
 
 void updateUpperPixelAnimation() {
@@ -744,15 +797,15 @@ void updateUpperPixelAnimation() {
 			break;
 		}
 		case Theme_Festive: {
-			// static float rainbowHue = 0.0f;
-			// rainbowHue += ((currentSpeed==0) ? 10 : -currentSpeed) / maxMotorSpeed * rainbowSpeedFactor;
-			// if (rainbowHue >= 360.0f) {
-			// 	rainbowHue -= 360.0f;
-			// }
-			// else if (rainbowHue < 0.0f) {
-			// 	rainbowHue += 360.0f;
-			// }
-			// drawRainbow(rainbowHue, topStripStartIndex, topStripStartIndex + topStripPixelCount);
+			static float rainbowHue = 0.0f;
+			rainbowHue += ((currentSpeed==0) ? 10 : -currentSpeed) / maxMotorSpeed * rainbowSpeedFactor;
+			if (rainbowHue >= 360.0f) {
+				rainbowHue -= 360.0f;
+			}
+			else if (rainbowHue < 0.0f) {
+				rainbowHue += 360.0f;
+			}
+			drawRainbow(rainbowHue, topStripStartIndex, topStripStartIndex + topStripPixelCount);
 			drawSpeed = false;
 			break;
 		}
@@ -772,7 +825,7 @@ void updateUpperPixelAnimation() {
 					setPixel(mixColors(colorBlack, soundColors[i], 0.5), topStripStartIndex + i);
 				}
 			}
-			else if (audioFFT->fftReady()) {
+			else if (audioFFT != NULL && audioFFT->fftReady()) {
 				float* fftResults = audioFFT->fftResults();
 
 				for (auto i=0; i<topStripPixelCount; i++) {
@@ -780,6 +833,38 @@ void updateUpperPixelAnimation() {
 				}
 			}
 			drawSpeed = false;
+			break;
+		}
+		case Theme_Storm: {
+			static TrolleyPixel colorStormTop = RGBWPixel(0, 0, 3, 0, true);
+			static TrolleyPixel colorLightning = RGBWPixel(255, 255, 255, 255, true);
+			static uint32_t lightningStartDelay = 0;
+			static float lightningPosition = -1.0f;
+			static float lightningDirection = 1.0f;
+			static float lightningWidth = 1.5f;
+
+			setUpperPixels(colorStormTop);
+			if (lightningStartDelay > 0) {
+				lightningStartDelay--;
+				if (lightningStartDelay == 0) {
+					lightningPosition = (topStripPixelCount/2);
+					lightningDirection = (random(0, 2) == 0) ? -1.0f : 1.0f;
+					lightningWidth = randomInRange(1.0f, 4.0f);
+				}
+			}
+			else {
+				if (lightningPosition < 0.0f || lightningPosition > topStripPixelCount) {
+					lightningStartDelay = random(5, 10) * stormUpdateRate;
+					stormDim = randomInRange(0.4f, 0.8f);
+				}
+				else {
+					setUpperDot(colorLightning, lightningPosition, lightningWidth);
+					lightningPosition += lightningDirection * randomInRange(-0.3f, 0.45f);
+				}
+			}
+			if (lightningStartDelay == stormUpdateRate / 4) {
+				playSound(audioFileThunder);
+			}
 			break;
 		}
 		case Theme_Spooky: {
@@ -944,27 +1029,31 @@ void updateLowerPixelAnimation() {
 
 			beatDim *= 0.6f;
 
-			if (audioFFT->fftReady()) {
-				float* fftResults = audioFFT->fftResults();
+			if (audioFFT != NULL && audioFFT->fftReady()) {
 				bool* beats = audioFFT->beatResults();
 
-				for (auto i=0; i<fftBandCount; i++) {
-					TrolleyPixel color = mixColors(colorBlack, soundColors[i], fftResults[i]);
-					setLowerPixels(color, i, 1);
-					setUpperPixels(beats[i] ? colorWhiteW : colorBlack, i, 1);
-				}
-
-				if (beats[2] || beats[3] || beats[4]) {
+				if (beats[1] || beats[2] || beats[3] || beats[4]) {
 					beatDim = 1.0;
 				}
-
-				// for (auto i=1; i<3; i++) {
-				// 	Serial.printf(">F%d:%.3f\n", i, fftResults[i]);
-				// 	Serial.printf(">B%d:%d\n", i, beats[i]);
-				// }
 			}
 			interior = mixColors(interior, colorBlack, beatDim);
-			setLowerPixels(interior, 16, bottomStripPixelCount - 16);
+			setLowerPixels(interior);
+			break;
+		}
+		case Theme_Storm: {
+			TrolleyPixel interior = colorInterior;
+
+			stormDim *= 0.96f;
+
+			if (audioFFT != NULL && audioFFT->fftReady()) {
+				bool* beats = audioFFT->beatResults();
+
+				if (beats[1] || beats[2] || beats[3] || beats[4]) {
+					stormDim = 1.0;
+				}
+			}
+			interior = mixColors(interior, colorBlack, stormDim);
+			setLowerPixels(interior);
 			break;
 		}
 		case Theme_Emergency: {
@@ -981,7 +1070,7 @@ void updateLowerPixelAnimation() {
 		case Theme_Holidays: {
 			if (currentSpeed != 0) {
 				static TrolleyPixel sparkleColor = RGBWPixel(0, 0, 0, 255, true);
-				drawSparkles(sparkleColor, 6, topStripStartIndex, topStripPixelCount);
+				drawSparkles(sparkleColor, 6, bottomStripStartIndex, bottomStripPixelCount);
 			}
 			else {
 				setLowerPixels(colorInterior);
@@ -1044,7 +1133,7 @@ void updateMotorSpeed() {
 		}
 
 		if (currentSpeed != 0) {
-			if (!soundIsPlaying(soundChannelMusic)) {
+			if (audioFFT != NULL && !soundIsPlaying(soundChannelMusic)) {
 				audioFFT->setEnabled(false);
 				switch (lightingTheme) {
 					case Theme_Holidays:
@@ -1061,6 +1150,9 @@ void updateMotorSpeed() {
 						audioFFT->setEnabled(true);
 						playSound(audioFileBelieve);
 						// playSound(audioFileSweep);
+						break;
+					case Theme_Storm:
+						playSound(audioFileRain, 0.5f);
 						break;
 				}
 			}
@@ -1307,22 +1399,22 @@ struct Motor_Control : Service::Fan {
 		if (switchAuto != NULL) {
 			switchAuto->off();
 		}
-		SerPrintf("Motor Control Update: Active=%d, Speed=%d, Direction=%d\n", active->getNewVal(), speed->getNewVal(), direction->getNewVal());
+		// SerPrintf("Motor Control Update: Active=%d, Speed=%d, Direction=%d\n", active->getNewVal(), speed->getNewVal(), direction->getNewVal());
 		setMotorSpeed(active->getNewVal() * (direction->getNewVal() == 1 ? 1.0f : -1.0f) * (float)speed->getNewVal());
 		return true;
 	}
 	void loop() {
 		float homekitSpeed = motorSpeedToHomekitSpeed(targetSpeed);
 		if (active->getVal() != (homekitSpeed != 0.0f)) {
-			SerPrintf("Motor Control: active:%d\n", homekitSpeed != 0.0f);
+			// SerPrintf("Motor Control: active:%d\n", homekitSpeed != 0.0f);
 			active->setVal(homekitSpeed != 0.0f);
 		}
 		if (homekitSpeed != 0.0f && direction->getVal() != (homekitSpeed >= 0.0f)) {
-			SerPrintf("Motor Control: direction:%d\n", homekitSpeed >= 0.0f);
+			// SerPrintf("Motor Control: direction:%d\n", homekitSpeed >= 0.0f);
 			direction->setVal(homekitSpeed >= 0.0f);
 		}
 		if (homekitSpeed != 0.0f && abs(speed->getVal() - abs(homekitSpeed)) > 0.05f) {
-			SerPrintf("Motor Control: speed:%0.2f (current=%0.2f)\n", abs(homekitSpeed), speed->getVal());
+			// SerPrintf("Motor Control: speed:%0.2f (current=%0.2f)\n", abs(homekitSpeed), speed->getVal());
 			speed->setVal(abs(homekitSpeed));
 		}
 	}
@@ -1367,6 +1459,10 @@ struct Theme_Control : Service::Television {
 		orderTLV.add(0);
 		orderTLV.add(1, Theme_Spooky);
 		orderTLV.add(0);
+		orderTLV.add(1, Theme_Storm);
+		orderTLV.add(0);
+		orderTLV.add(1, Theme_Space);
+		orderTLV.add(0);
 		orderTLV.add(1, Theme_Emergency);
 
 		displayOrder = new Characteristic::DisplayOrder(orderTLV);
@@ -1376,6 +1472,8 @@ struct Theme_Control : Service::Television {
 			->addLink(new TVInput(Theme_Holidays, "Holidays"))
 			->addLink(new TVInput(Theme_Party, "Party"))
 			->addLink(new TVInput(Theme_Spooky, "Spooky"))
+			->addLink(new TVInput(Theme_Storm, "Storm"))
+			->addLink(new TVInput(Theme_Space, "Space"))
 			->addLink(new TVInput(Theme_Emergency, "Emergency"));
 
 		updateTheme();
@@ -1459,7 +1557,7 @@ void setup() {
 	audioI2S = new AudioOutputI2S();
 	audioI2S->SetPinout(pin98357_BCLK, pin98357_LRC, pin98357_DIN);
 
-	mixer = new AudioOutputMixer(mixerSampleCount, audioI2S);
+	mixer = new AudioOutputMixerWithStop(mixerSampleCount, audioI2S);
 
 	audioGens[soundChannelSFX1] = new AudioGeneratorWAV();
 	audioOuts[soundChannelSFX1] = mixer->NewInput();
@@ -1469,9 +1567,8 @@ void setup() {
 	audioOuts[soundChannelSFX2] = mixer->NewInput();
 	audioFiles[soundChannelSFX2] = new AudioFileSourceSPIFFS();
 
-	audioFFT = new AudioOutputFFT(mixer->NewInput());
-
 	audioGens[soundChannelMusic] = new AudioGeneratorMP3();
+	audioFFT = new AudioOutputFFT(mixer->NewInput());
 	audioOuts[soundChannelMusic] = audioFFT;
 	audioFiles[soundChannelMusic] = new AudioFileSourceSPIFFS();
 
@@ -1510,15 +1607,51 @@ void startAutoMode() {
 	nextAutoActionTime = millis();
 }
 
+void checkKeyboardInput() {
+	if (Serial.available()) {
+		float deltaThreshold = audioFFT->getDeltaThreshold();
+		uint16_t beatHoldTime = audioFFT->getBeatHoldTime();
+		bool updateFFT = false;
+		char c = Serial.read();
+		switch (c) {
+			case '+':
+				deltaThreshold += 0.1f;
+				updateFFT = true;
+				break;
+			case '-':
+				deltaThreshold -= 0.1f;
+				updateFFT = true;
+				break;
+			case 'u':
+				beatHoldTime += 1;
+				updateFFT = true;
+				break;
+			case 'd':
+				if (beatHoldTime > 0) {
+					beatHoldTime -= 1;
+					updateFFT = true;
+				}
+				break;
+		}
+		if (updateFFT) {
+			audioFFT->setDeltaThreshold(deltaThreshold);
+			audioFFT->setBeatHoldTime(beatHoldTime);
+			SerPrintf("FFT Settings: Delta Threshold=%.2f, Beat Hold Time=%d\n", deltaThreshold, beatHoldTime);
+		}
+	}
+}
+
 void loop() {
 	homeSpan.poll();
+
+	// checkKeyboardInput();
 
 	uint32_t now = millis();
 
 	static uint32_t maxLEDTimeMS = 0;
 	static uint32_t lastStripUpdate = 0;
 	static uint32_t stripUpdateCount = 0;
-	if ((now - lastStripUpdate) >= stripUpdatePeriodMS) {
+	if ((now - lastStripUpdate) >= updatePeriod()) {
 		lastStripUpdate = now;
 		updateUpperPixelAnimation();
 		updateLowerPixelAnimation();
@@ -1578,26 +1711,11 @@ void loop() {
 
 	static uint32_t maxAudioTimeMS = 0;
 	uint32_t audioStartTime = millis();
-	uint16_t activeInputs = 0;
-	for (auto i=0; i<mixerInputCount; i++) {
-		if (audioGens[i]->isRunning()) {
-			if (audioGens[i]->loop()) {
-				activeInputs++;
-			}
-			else {
-				// SerPrintf("Generator %d finished.\n", i);
-				audioGens[i]->stop();
-				audioOuts[i]->stop();
-				audioFiles[i]->close();
-			}
-		}
-	}
-	if (activeInputs == 0) {
-		mixer->loop();
-	}
+	updateAudio();
 	uint32_t audioProcessingTime = millis() - audioStartTime;
 	maxAudioTimeMS = max(maxAudioTimeMS, audioProcessingTime);
 
+	#ifdef SHOW_STATUS
 	static uint32_t updateTime = 0;
 	if ((now - updateTime) >= 1000) {
 		updateTime = now;
@@ -1606,5 +1724,6 @@ void loop() {
 		maxLEDTimeMS = 0;
 		stripUpdateCount = 0;
 	}
+	#endif
 }
 
