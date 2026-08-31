@@ -7,11 +7,21 @@
 #include "AudioOutputFFT.h"
 
 AudioOutputFFT::AudioOutputFFT(AudioOutput *dest) {
-	sampleIndex = 0;
-	outputReady = false;
 	sink = dest;
 	enabled = true;
 	fftCount = 0;
+	deltaThreshold = 1.0f;
+	beatHoldTime = 2;
+}
+
+void AudioOutputFFT::reset() {
+	bufferCount = 0;
+	readIndex = 0;
+	writeIndex = fftOverlapCount;
+	outputReady = false;
+	for (auto i = 0; i < fftOverlapCount; i++) {
+		samples[i] = 0.0f;
+	}
 	for (auto i = 0; i < fftBandCount; i++) {
 		results[i] = 0.0f;
 		lastResults[i] = 0.0f;
@@ -29,18 +39,17 @@ AudioOutputFFT::~AudioOutputFFT() {
 
 bool AudioOutputFFT::SetRate(int hz) {
 	if (fft != NULL && hz == hertz) {
-	   Serial.printf("AudioOutputFFT::SetRate(%d) - already allocated\n", hz);
+		Serial.printf("AudioOutputFFT::SetRate(%d) - already allocated\n", hz);
 		return true;
-	}
+	} 
 	else {
 		if (fft) {
 			delete fft;
 			fft = NULL;
 		}
 		Serial.printf("AudioOutputFFT::SetRate(%d) - new FFT\n", hz);
-		fft = new ArduinoFFT<float>(vReal, vImag, fftSampleCount, hz);
-		sampleIndex = 0;
-		outputReady = false;
+		fft = new ArduinoFFT<float>(vReal, vImag, fftBufferSize, hz);
+		reset();
 		AudioOutput::SetRate(hz);
 		return sink->SetRate(hz);
 	}
@@ -52,8 +61,7 @@ bool AudioOutputFFT::SetChannels(int channels) {
 }
 
 bool AudioOutputFFT::begin() {
-	sampleIndex = 0;
-	outputReady = false;
+	reset();
 	return sink->begin();
 }
 
@@ -65,16 +73,21 @@ bool AudioOutputFFT::ConsumeSample(int16_t sample[2]) {
 	ms[RIGHTCHANNEL] = Amplify(ms[RIGHTCHANNEL]);
 
 	if (sink->ConsumeSample(ms)) {
-		samples[sampleIndex++] = sample[0];
-		if (sampleIndex >= fftSampleCount) {
+		samples[writeIndex] = sample[0];
+		writeIndex = (writeIndex + 1) % fftBufferSize;
+		bufferCount++;
+		if (bufferCount >= fftSampleCount) {
 			if (fft && enabled) {
-				for (auto i = 0; i < fftSampleCount; i++) {
-					vReal[i] = (float)samples[i];
+				for (auto i = 0; i < fftBufferSize; i++) {
+					vReal[i] = (float)samples[(readIndex + i) % fftBufferSize];
 					vImag[i] = 0.0f;
 				}
+				readIndex = (readIndex + fftSampleCount) % fftBufferSize;
+				
 				fft->windowing(FFT_WIN_TYP_HAMMING, FFT_FORWARD, true);
 				fft->compute(FFT_FORWARD);
 				fft->complexToMagnitude();
+				
 				for (auto i = 0; i < fftBandCount; i++) {
 					float binMax = 0.0f;
 					for (auto j = fftBandIndex[i]; j < fftBandIndex[i + 1]; j++) {
@@ -90,8 +103,8 @@ bool AudioOutputFFT::ConsumeSample(int16_t sample[2]) {
 					float value = results[i];
 					if (beatHold[i] == 0) {
 						float delta = value - lastResults[i];
-						if (delta > 0.3f) {
-							beatHold[i] = 5;
+						if (delta > deltaThreshold) {
+							beatHold[i] = beatHoldTime;
 							beats[i] = true;
 						}
 					}
@@ -103,7 +116,7 @@ bool AudioOutputFFT::ConsumeSample(int16_t sample[2]) {
 				outputReady = true;
 				fftCount++;
 			}
-			sampleIndex = 0;
+			bufferCount = 0;
 		}
 		return true;
 	}
