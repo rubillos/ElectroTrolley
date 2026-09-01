@@ -14,7 +14,6 @@ bool AudioOutputMixerStubWithStop::stop() {
 AudioOutputMixerStubWithStop *AudioOutputMixerWithStop::NewInput() {
     for (int i = 0; i < maxStubs; i++) {
         if (!stubAllocated[i]) {
-            Serial.printf("AudioOutputMixerWithStop::NewInput() - Allocating stub %d\n", i);
             stubAllocated[i] = true;
             stubRunning[i] = false;
             writePtr[i] = readPtr;
