@@ -39,7 +39,7 @@ AudioOutputFFT::~AudioOutputFFT() {
 
 bool AudioOutputFFT::SetRate(int hz) {
 	if (fft != NULL && hz == hertz) {
-		Serial.printf("AudioOutputFFT::SetRate(%d) - already allocated\n", hz);
+		// Serial.printf("AudioOutputFFT::SetRate(%d) - already allocated\n", hz);
 		return true;
 	} 
 	else {
@@ -47,7 +47,7 @@ bool AudioOutputFFT::SetRate(int hz) {
 			delete fft;
 			fft = NULL;
 		}
-		Serial.printf("AudioOutputFFT::SetRate(%d) - new FFT\n", hz);
+		// Serial.printf("AudioOutputFFT::SetRate(%d) - new FFT\n", hz);
 		fft = new ArduinoFFT<float>(vReal, vImag, fftBufferSize, hz);
 		reset();
 		AudioOutput::SetRate(hz);
@@ -90,7 +90,7 @@ bool AudioOutputFFT::ConsumeSample(int16_t sample[2]) {
 				
 				for (auto i = 0; i < fftBandCount; i++) {
 					float binMax = 0.0f;
-					for (auto j = fftBandIndex[i]; j < fftBandIndex[i + 1]; j++) {
+					for (auto j = fftBandIndexes[i]; j < fftBandIndexes[i + 1]; j++) {
 						binMax = max(binMax, vReal[j]);
 					}
 					binMax *= fftScaleFactor;

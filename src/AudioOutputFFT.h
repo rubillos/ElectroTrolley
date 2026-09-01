@@ -12,7 +12,7 @@ constexpr uint16_t fftSampleCount = (fftSampleFrequency / fftProcessingRate) & ~
 constexpr uint16_t fftOverlapCount = 512 - fftSampleCount;
 constexpr uint16_t fftBufferSize = fftSampleCount + fftOverlapCount;
 constexpr uint16_t fftBandCount = 16;
-constexpr uint16_t fftBandIndex[fftBandCount + 1] = { 2, 3, 4, 5, 7, 9, 12, 16, 22, 30, 40, 55, 75, 102, 138, 188, 255 };
+constexpr uint16_t fftBandIndexes[fftBandCount + 1] = { 2, 3, 4, 5, 7, 9, 12, 16, 22, 30, 40, 55, 75, 102, 138, 188, 255 };
 
 constexpr float fftScaleFactor = 2.0f / (256.0f * 0.54f * 32768.0f);
 
