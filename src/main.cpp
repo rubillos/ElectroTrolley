@@ -16,7 +16,7 @@
 
 //--------------------------------------------
 
-#define SHOW_STATUS
+// #define SHOW_STATUS
 
 //--------------------------------------------
 
@@ -340,6 +340,15 @@ TrolleyPixel colorBlue = RGBWPixel(0, 0, 255);
 TrolleyPixel colorCyan = RGBWPixel(0, 255, 255);
 TrolleyPixel colorMagenta = RGBWPixel(255, 0, 255);
 TrolleyPixel colorYellow = RGBWPixel(255, 255, 0);
+TrolleyPixel colorOrange = RGBWPixel(255, 128, 0);
+TrolleyPixel colorPurple = RGBWPixel(128, 0, 255);
+TrolleyPixel colorPink = RGBWPixel(255, 192, 203);
+TrolleyPixel colorBrown = RGBWPixel(165, 42, 42);
+TrolleyPixel colorGray = RGBWPixel(128, 128, 128);
+
+TrolleyPixel colorRedBright = RGBWPixel(255, 0, 0, 0, true);
+TrolleyPixel colorGreenBright = RGBWPixel(0, 255, 0, 0, true);
+TrolleyPixel colorBlueBright = RGBWPixel(0, 0, 255, 0, true);
 
 TrolleyPixel colorInterior = colorWhiteW;
 
@@ -368,6 +377,15 @@ void setLEDBrightness(uint8_t brightness) {
 	}
 }
 
+TrolleyPixel correctedPixel(TrolleyPixel pixel) {
+	if (pixel.direct) {
+		return pixel;
+	}
+	else {
+		return RGBWPixel(gammaTable[pixel.r], gammaTable[pixel.g], gammaTable[pixel.b], gammaTable[pixel.w], true);
+	}
+}
+
 void updateStrip() {
 	for (auto i=0; i<pixelStripCount; i++) {
 		if (trolleyPixels[i].direct) {
@@ -386,50 +404,19 @@ void clearStrip() {
 	}
 }
 
-TrolleyPixel* getUpperPixel(uint16_t index) {
-	if (index < topStripPixelCount) {
-		return &trolleyPixels[topStripStartIndex + index];
+TrolleyPixel* getPixel(uint16_t index) {
+	if (index < pixelStripCount) {
+		return &trolleyPixels[index];
 	}
 	return NULL;
+}
+
+TrolleyPixel* getUpperPixel(uint16_t index) {
+	return getPixel(topStripStartIndex + index);
 }
 
 TrolleyPixel* getLowerPixel(uint16_t index) {
-	if (index < bottomStripPixelCount) {
-		return &trolleyPixels[bottomStripStartIndex + bottomStripPixelCount - index - 1];
-	}
-	return NULL;
-}
-
-void setPixelRange(TrolleyPixel color, uint16_t startIndex, uint16_t count = 1) {
-	if (startIndex < pixelStripCount) {
-		count = min((int)count, pixelStripCount - startIndex);
-		for (auto i=startIndex; i<startIndex+count; i++) {
-			trolleyPixels[i] = color;
-		}
-	}
-}
-
-void setUpperPixels(TrolleyPixel color, uint16_t startIndex = 0, uint16_t count = topStripPixelCount) {
-	setPixelRange(color, topStripStartIndex + startIndex, count);
-}
-
-void setLowerPixels(TrolleyPixel color, uint16_t startIndex = 0, uint16_t count = bottomStripPixelCount) {
-	setPixelRange(color, bottomStripStartIndex + bottomStripPixelCount - startIndex - count, count);
-}
-
-void clearRange(uint16_t startIndex, uint16_t count) {
-	if (startIndex < pixelStripCount) {
-		count = min((int)count, pixelStripCount - startIndex);
-		setPixelRange(colorBlack, startIndex, count);
-	}
-}
-
-void clearUpperPixels() {
-	clearRange(topStripStartIndex, topStripPixelCount);
-}
-
-void clearLowerPixels() {
-	clearRange(bottomStripStartIndex, bottomStripPixelCount);
+	return getPixel(bottomStripStartIndex + bottomStripPixelCount - index - 1);
 }
 
 float randomInRange(float min, float max) {
@@ -449,6 +436,15 @@ uint8_t clamp8(float value, float min, float max) {
 }
 
 TrolleyPixel mixColors(TrolleyPixel color1, TrolleyPixel color2, float fraction) {
+	if (color1.direct != color2.direct) {
+		if (!color1.direct) {
+			color1 = correctedPixel(color1);
+		}
+		if (!color2.direct) {
+			color2 = correctedPixel(color2);
+		}
+	}
+
 	TrolleyPixel mixedColor;
 	uint8_t mul2 = clamp8(fraction * 256.0f, 0.0f, 255.0f);
 	uint8_t mul1 = 255 - mul2;
@@ -463,13 +459,32 @@ TrolleyPixel mixColors(TrolleyPixel color1, TrolleyPixel color2, float fraction)
 }
 
 void setPixel(TrolleyPixel color, int16_t index) {
-	trolleyPixels[index] = color;
+	if (index >= 0 && index < pixelStripCount) {
+		trolleyPixels[index] = color;
+	}
 }
 
 void setPixel(TrolleyPixel color, int16_t index, int16_t minIndex, int16_t maxIndex) {
 	if (index >= 0 && index >= minIndex && index < maxIndex && index < pixelStripCount) {
 		trolleyPixels[index] = color;
 	}
+}
+
+void setPixelRange(TrolleyPixel color, uint16_t startIndex = 0, uint16_t count = pixelStripCount) {
+	if (startIndex < pixelStripCount) {
+		count = min((int)count, pixelStripCount - startIndex);
+		for (auto i=startIndex; i<startIndex+count; i++) {
+			trolleyPixels[i] = color;
+		}
+	}
+}
+
+void setUpperPixels(TrolleyPixel color, uint16_t startIndex = 0, uint16_t count = topStripPixelCount) {
+	setPixelRange(color, topStripStartIndex + startIndex, count);
+}
+
+void setLowerPixels(TrolleyPixel color, uint16_t startIndex = 0, uint16_t count = bottomStripPixelCount) {
+	setPixelRange(color, bottomStripStartIndex + bottomStripPixelCount - startIndex - count, count);
 }
 
 void setPixelWithOpacity(TrolleyPixel color, int16_t index, float opacity, int16_t minIndex, int16_t maxIndex) {
@@ -515,7 +530,7 @@ void setLowerDot(TrolleyPixel color, float center, float width) {
 
 //--------------------------------------------
 
-void setDirectionPixels(bool forward = currentSpeed > 0, bool reverse = currentSpeed < 0) {
+void updateDirectionPixels(bool forward = currentSpeed > 0, bool reverse = currentSpeed < 0) {
 	TrolleyPixel frontColor, rearColor;
 	if (wifiConnected) {
 		switch (lightingTheme) {
@@ -547,7 +562,7 @@ void setDirectionPixels(bool forward = currentSpeed > 0, bool reverse = currentS
 				if (dirHue >= 360.0f) {
 					dirHue -= 360.0f;
 				}
-				TrolleyPixel color = HSVPixel(dirHue, 1.0f, 1.0f);
+				TrolleyPixel color = HSVPixel(dirHue, 1.0f, 1.0f, 0, true);
 				frontColor = forward ? color : colorStopped;
 				rearColor = reverse ? color : colorStopped;
 				break;
@@ -700,21 +715,21 @@ TrolleyPixel spookyGreen = RGBWPixel(100, 255, 20);
 constexpr float upperPixelSpeedFactor = 0.5f;
 
 TrolleyPixel rainbowColors[] = {
-	RGBWPixel(255, 0, 0),
-	RGBWPixel(255, 127, 0),
-	RGBWPixel(255, 255, 0),
-	RGBWPixel(0, 255, 0),
-	RGBWPixel(0, 0, 255),
-	RGBWPixel(127, 0, 255),
+	colorRed,
+	colorOrange,
+	colorYellow,
+	colorGreen,
+	colorBlue,
+	colorPurple,
 };
 
 constexpr size_t rainbowColorCount = sizeof(rainbowColors) / sizeof(*rainbowColors);
 
 TrolleyPixel rainbowColor(float hue) {
-	float segment = hue * (rainbowColorCount-1);
-	int index1 = (int)segment;
-	int index2 = min(index1 + 1, (int)rainbowColorCount - 1);
-	float fraction = segment - index1;
+	float segment = (hue * rainbowColorCount) - 0.5f;
+	int16_t index1 = max((int16_t)0, (int16_t)segment);
+	int16_t index2 = min(index1 + 1, (int16_t)rainbowColorCount - 1);
+	float fraction = (segment >= 0.0f) ? segment - index1 : 0.0f;
 
 	return mixColors(rainbowColors[index1], rainbowColors[index2], fraction);
 }
@@ -982,11 +997,13 @@ void updateLowerPixelAnimation() {
 				setLowerPixels(colorInterior);
 			}
 			else {
-				for (auto i=bottomStripStartIndex; i<bottomStripStartIndex + bottomStripPixelCount; i++) {
-					TrolleyPixel* color = &trolleyPixels[i];
-					for (auto j=0; j<numPixelChannels; j++) {
-						if (color->col[j] > 0) {
-							color->col[j] *= 0.9f;
+				for (auto i=0; i<bottomStripPixelCount; i++) {
+					TrolleyPixel* color = getLowerPixel(i);
+					if (color) {
+						for (auto j=0; j<numPixelChannels; j++) {
+							if (color->col[j] > 0) {
+								color->col[j] *= 0.9f;
+							}
 						}
 					}
 				}
@@ -1068,12 +1085,14 @@ void updateLowerPixelAnimation() {
 			break;
 		}
 		case Theme_Holidays: {
+			static TrolleyPixel sparkleColor = RGBWPixel(0, 0, 0, 255, true);
+			static TrolleyPixel directInterior = correctedPixel(colorInterior);
+			setLowerPixels(directInterior);
 			if (currentSpeed != 0) {
-				static TrolleyPixel sparkleColor = RGBWPixel(0, 0, 0, 255, true);
 				drawSparkles(sparkleColor, 6, bottomStripStartIndex, bottomStripPixelCount);
-			}
-			else {
-				setLowerPixels(colorInterior);
+				float speedFactor = abs(currentSpeed) / abs(lastTargetSpeed);
+				setLowerPixels(mixColors(directInterior, currentSpeed <= 0 ? colorRedBright : colorGreenBright, speedFactor), 0, 4);
+				setLowerPixels(mixColors(directInterior, currentSpeed > 0 ? colorRedBright : colorGreenBright, speedFactor), bottomStripPixelCount - 4, 4);
 			}
 			break;
 		}
@@ -1533,7 +1552,7 @@ void setup() {
 	}
 	
 	#ifdef XDEBUG
-	flashIndicator(flashColor, 20, 200);
+	flashIndicator(flashColor, 10, 150);
 	setIndicator(startColor);
 	#endif
 
@@ -1544,7 +1563,7 @@ void setup() {
 	buildGammaTable();
 	clearStrip();
 	updateStrip();
-	setDirectionPixels(false, false);
+	updateDirectionPixels(false, false);
 	setupSoundColors();
 
 	SerPrintf("Calibrate Magnet Sensor...\n");
@@ -1655,7 +1674,7 @@ void loop() {
 		lastStripUpdate = now;
 		updateUpperPixelAnimation();
 		updateLowerPixelAnimation();
-		setDirectionPixels();
+		updateDirectionPixels();
 		updateStrip();
 		stripUpdateCount++;
 	}
