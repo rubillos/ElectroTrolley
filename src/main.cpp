@@ -282,14 +282,13 @@ uint16_t lightingTheme = Theme_Basic;
 
 constexpr uint16_t stripUpdateRate = 30;
 constexpr uint32_t stripUpdatePeriodMS = 1000 / stripUpdateRate;
-constexpr uint8_t numPixelChannels = 4;
 
 constexpr uint16_t stormUpdateRate = 100;
 constexpr uint32_t stormUpdatePeriodMS = 1000 / stormUpdateRate;
 
 //--------------------------------------------
 
-uint32_t updatePeriod() {
+uint32_t stripUpdatePeriod() {
 	if (lightingTheme == Theme_Storm) {
 		return stormUpdatePeriodMS;
 	}
@@ -310,6 +309,8 @@ struct TrolleyPixel {
 	};
 	bool direct;
 };
+
+constexpr uint16_t numPixelChannels = 4;
 
 TrolleyPixel RGBWPixel(uint8_t r, uint8_t g, uint8_t b, uint8_t w=0, bool direct=false) {
 	TrolleyPixel pixel;
@@ -349,6 +350,8 @@ TrolleyPixel colorGray = RGBWPixel(128, 128, 128);
 TrolleyPixel colorRedBright = RGBWPixel(255, 0, 0, 0, true);
 TrolleyPixel colorGreenBright = RGBWPixel(0, 255, 0, 0, true);
 TrolleyPixel colorBlueBright = RGBWPixel(0, 0, 255, 0, true);
+
+TrolleyPixel sparkleColor = RGBWPixel(0, 0, 0, 255, true);
 
 TrolleyPixel colorInterior = colorWhiteW;
 
@@ -421,6 +424,18 @@ TrolleyPixel* getLowerPixel(uint16_t index) {
 
 float randomInRange(float min, float max) {
 	return min + (max - min) * ((float)random(0, 10000) / 10000.0f);
+}
+
+template <typename T>
+T wrapToRange(T value, T min, T max) {
+	T range = max - min;
+	while (value < min) {
+		value += range;
+	}
+	while (value > max) {
+		value -= range;
+	}
+	return value;
 }
 
 uint8_t clamp8(float value, float min, float max) {
@@ -501,8 +516,8 @@ void setPixelWithOpacity(TrolleyPixel color, int16_t index, float opacity, int16
 void setDot(TrolleyPixel color, float center, float width, int16_t minIndex, int16_t maxIndex) {
 	float left = center - width * 0.5f;
 	float right = center + width * 0.5f;
-	int16_t leftIndex = (left < 0) ? (int16_t)left-1 : (int16_t)left;
-	int16_t rightIndex = (right < 0) ? (int16_t)right-1 : (int16_t)right;
+	int16_t leftIndex = (int16_t)floor(left);
+	int16_t rightIndex = (int16_t)floor(right);
 	float leftFraction = left - leftIndex;
 	float rightFraction = right - rightIndex;
 
@@ -558,10 +573,7 @@ void updateDirectionPixels(bool forward = currentSpeed > 0, bool reverse = curre
 			}
 			case Theme_Party: {
 				static float dirHue = 0.0f;
-				dirHue += 6.0f;
-				if (dirHue >= 360.0f) {
-					dirHue -= 360.0f;
-				}
+				dirHue = wrapToRange(dirHue + 6.0f, 0.0f, 360.0f);
 				TrolleyPixel color = HSVPixel(dirHue, 1.0f, 1.0f, 0, true);
 				frontColor = forward ? color : colorStopped;
 				rearColor = reverse ? color : colorStopped;
@@ -744,19 +756,19 @@ void setupSoundColors() {
 
 void drawRainbow(float startHue, int16_t startIndex, int16_t endIndex) {
 	for (auto i=startIndex; i<endIndex; i++) {
-		float hue = startHue + (float)(i - startIndex) / (float)(endIndex - startIndex) * 360.0f;
+		float hue = wrapToRange(startHue + (float)(i - startIndex) / (float)(endIndex - startIndex) * 360.0f, 0.0f, 360.0f);
 		setPixel(HSVPixel(hue, 1.0f, 1.0f), i);
 	}
 }
 
-void drawSparkles(TrolleyPixel sparkleColor, uint16_t count, int16_t startIndex, int16_t rangeSize) {
-	uint8_t sparkleSet[(rangeSize+2)] = {0};
-	for (auto i=0; i<count; i++) {
+void drawSparkles(TrolleyPixel color, uint16_t sparklCount, int16_t startIndex, int16_t count) {
+	uint8_t sparkleSet[(count+2)] = {0};
+	for (auto i=0; i<sparklCount; i++) {
 		if (random(0, 1000) < 10) {
-			int16_t sparkleIndex = random(0, rangeSize);
+			int16_t sparkleIndex = random(1, count);
 			if (!sparkleSet[sparkleIndex] && !sparkleSet[sparkleIndex+2]) {
 				sparkleSet[sparkleIndex+1] = 1;
-				setPixel(sparkleColor, startIndex + sparkleIndex);
+				setPixel(color, startIndex + sparkleIndex);
 			}
 		}
 	}
@@ -814,12 +826,7 @@ void updateUpperPixelAnimation() {
 		case Theme_Festive: {
 			static float rainbowHue = 0.0f;
 			rainbowHue += ((currentSpeed==0) ? 10 : -currentSpeed) / maxMotorSpeed * rainbowSpeedFactor;
-			if (rainbowHue >= 360.0f) {
-				rainbowHue -= 360.0f;
-			}
-			else if (rainbowHue < 0.0f) {
-				rainbowHue += 360.0f;
-			}
+			rainbowHue = wrapToRange(rainbowHue, 0.0f, 360.0f);
 			drawRainbow(rainbowHue, topStripStartIndex, topStripStartIndex + topStripPixelCount);
 			drawSpeed = false;
 			break;
@@ -950,7 +957,6 @@ void updateUpperPixelAnimation() {
 	switch (lightingTheme) {
 		case Theme_Holidays: {
 			if (currentSpeed != 0) {
-				static TrolleyPixel sparkleColor = RGBWPixel(0, 0, 0, 255, true);
 				drawSparkles(sparkleColor, 6, topStripStartIndex, topStripPixelCount);
 			}
 			break;
@@ -1012,8 +1018,7 @@ void updateLowerPixelAnimation() {
 				partyFlashDelay--;
 				if (partyFlashDelay <= 0) {
 					partyFlashDelay = random(1, 6);
-					float flashIndex = randomInRange(0, bottomStripPixelCount);
-					setLowerDot(colorWhiteRGBW, flashIndex, randomInRange(1.0f, 3.0f));
+					setLowerDot(colorWhiteRGBW, randomInRange(0, bottomStripPixelCount), randomInRange(1.0f, 3.0f));
 				}
 			}
 			break;
@@ -1042,7 +1047,6 @@ void updateLowerPixelAnimation() {
 		}
 		case Theme_Festive: {
 			static float beatDim = 0.0f;
-			TrolleyPixel interior = colorInterior;
 
 			beatDim *= 0.6f;
 
@@ -1053,24 +1057,12 @@ void updateLowerPixelAnimation() {
 					beatDim = 1.0;
 				}
 			}
-			interior = mixColors(interior, colorBlack, beatDim);
-			setLowerPixels(interior);
+			setLowerPixels(mixColors(colorInterior, colorBlack, beatDim));
 			break;
 		}
 		case Theme_Storm: {
-			TrolleyPixel interior = colorInterior;
-
 			stormDim *= 0.96f;
-
-			if (audioFFT != NULL && audioFFT->fftReady()) {
-				bool* beats = audioFFT->beatResults();
-
-				if (beats[1] || beats[2] || beats[3] || beats[4]) {
-					stormDim = 1.0;
-				}
-			}
-			interior = mixColors(interior, colorBlack, stormDim);
-			setLowerPixels(interior);
+			setLowerPixels(mixColors(colorInterior, colorBlack, stormDim));
 			break;
 		}
 		case Theme_Emergency: {
@@ -1085,14 +1077,12 @@ void updateLowerPixelAnimation() {
 			break;
 		}
 		case Theme_Holidays: {
-			static TrolleyPixel sparkleColor = RGBWPixel(0, 0, 0, 255, true);
-			static TrolleyPixel directInterior = correctedPixel(colorInterior);
-			setLowerPixels(directInterior);
+			setLowerPixels(colorInterior);
 			if (currentSpeed != 0) {
 				drawSparkles(sparkleColor, 6, bottomStripStartIndex, bottomStripPixelCount);
 				float speedFactor = abs(currentSpeed) / abs(lastTargetSpeed);
-				setLowerPixels(mixColors(directInterior, currentSpeed <= 0 ? colorRedBright : colorGreenBright, speedFactor), 0, 4);
-				setLowerPixels(mixColors(directInterior, currentSpeed > 0 ? colorRedBright : colorGreenBright, speedFactor), bottomStripPixelCount - 4, 4);
+				setLowerPixels(mixColors(colorInterior, currentSpeed <= 0 ? colorRedBright : colorGreenBright, speedFactor), 0, 4);
+				setLowerPixels(mixColors(colorInterior, currentSpeed > 0 ? colorRedBright : colorGreenBright, speedFactor), bottomStripPixelCount - 4, 4);
 			}
 			break;
 		}
@@ -1201,15 +1191,20 @@ float motorSpeedToHomekitSpeed(float speed) {
 	}
 }
 
+float homekitSpeedToMotorSpeed(float speed) {
+	if (speed == 0) {
+		return 0;
+	}
+	else {
+		return (abs(speed) / 100.f * (maxMotorSpeed - minMotorSpeed) + minMotorSpeed) * (speed >= 0 ? 1.0f : -1.0f);
+	}
+}
+
 void setMotorSpeed(float speed, bool immediate=false) {
 	SerPrintf("Set Motor Speed: %.2f%s\n", speed, immediate ? " (immediate)" : "");
-	WEBLOG("Set Motor Speed: %.2f%s", speed, immediate ? " (immediate)" : "");
 
 	speed = constrain(speed, -homeKitFullScale, homeKitFullScale);
-
-	if (speed != 0) {
-		speed = (abs(speed) / 100.f * (maxMotorSpeed - minMotorSpeed) + minMotorSpeed) * (speed >= 0 ? 1.0f : -1.0f);
-	}
+	speed = homekitSpeedToMotorSpeed(speed);
 
 	if ((speed != 0 && targetSpeed == 0) || (speed > 0 && targetSpeed < 0) || (speed < 0 && targetSpeed > 0)) {
 		playSound(audioFileDing2);
@@ -1261,10 +1256,7 @@ void checkMagnetSensor() {
 	bool newMagnet = magnetDetected && !lastMagnetDetected;
 
 	haveMagnet |= newMagnet;
-
 	lastMagnetDetected = magnetDetected;
-
-	// Serial.printf(">Magnet:%d\n", sensorValue);
 }
 
 void calibrateMagnetSensor() {
@@ -1275,7 +1267,6 @@ void calibrateMagnetSensor() {
 		delay(2);
 	}
 	magnetAverage = total / magnetAverageCount;
-
 	SerPrintf("Magnet Sensor Calibration: Average=%d\n", magnetAverage);
 }
 
@@ -1334,6 +1325,7 @@ struct Switch_Auto : Service::Switch {
 	SpanCharacteristic *on;
 
 	Switch_Auto() : Service::Switch() {
+		new Characteristic::Name("Auto");
 		new Characteristic::ConfiguredName("Auto");
 		on = new Characteristic::On(false);
 	}
@@ -1358,12 +1350,19 @@ Switch_Auto *switchAuto = NULL;
 
 //--------------------------------------------
 
+void characteristicNameAndConfigured(const char* name) {
+	new Characteristic::Name(name);
+	new Characteristic::ConfiguredName(name);
+}
+
+//--------------------------------------------
+
 struct Sound_Control : Service::LightBulb {
 	SpanCharacteristic *on;
 	SpanCharacteristic *volume;
 
 	Sound_Control() : Service::LightBulb() {
-		new Characteristic::ConfiguredName("Sound");
+		characteristicNameAndConfigured("Sound");
 		on = new Characteristic::On(true);
 		volume = new Characteristic::Brightness(100, true);
 		update();
@@ -1383,7 +1382,7 @@ struct Light_Control : Service::LightBulb {
 	SpanCharacteristic *brightness;
 
 	Light_Control() : Service::LightBulb() {
-		new Characteristic::ConfiguredName("Lighting");
+		characteristicNameAndConfigured("Lighting");
 		on = new Characteristic::On(true);
 		brightness = new Characteristic::Brightness(50, true);
 		update();
@@ -1408,7 +1407,7 @@ struct Motor_Control : Service::Fan {
 	SpanCharacteristic *direction;
 
 	Motor_Control() : Service::Fan() {
-		new Characteristic::ConfiguredName("Drive");
+		characteristicNameAndConfigured("Drive");
 		active = new Characteristic::Active(false);
 		speed = new Characteristic::RotationSpeed(50, true);
 		direction = new Characteristic::RotationDirection(true);
@@ -1425,15 +1424,12 @@ struct Motor_Control : Service::Fan {
 	void loop() {
 		float homekitSpeed = motorSpeedToHomekitSpeed(targetSpeed);
 		if (active->getVal() != (homekitSpeed != 0.0f)) {
-			// SerPrintf("Motor Control: active:%d\n", homekitSpeed != 0.0f);
 			active->setVal(homekitSpeed != 0.0f);
 		}
 		if (homekitSpeed != 0.0f && direction->getVal() != (homekitSpeed >= 0.0f)) {
-			// SerPrintf("Motor Control: direction:%d\n", homekitSpeed >= 0.0f);
 			direction->setVal(homekitSpeed >= 0.0f);
 		}
 		if (homekitSpeed != 0.0f && abs(speed->getVal() - abs(homekitSpeed)) > 0.05f) {
-			// SerPrintf("Motor Control: speed:%0.2f (current=%0.2f)\n", abs(homekitSpeed), speed->getVal());
 			speed->setVal(abs(homekitSpeed));
 		}
 	}
@@ -1447,13 +1443,30 @@ struct TVInput : Service::InputSource {
   SpanCharacteristic *inputName;
   
   TVInput(uint32_t id, const char *name) : Service::InputSource() {
-
 	 inputID = new Characteristic::Identifier(id);
 	 inputName = new Characteristic::ConfiguredName(name);
 	 new Characteristic::IsConfigured(Characteristic::IsConfigured::CONFIGURED);
 	 new Characteristic::CurrentVisibilityState(Characteristic::CurrentVisibilityState::VISIBLE);
   }
 };
+
+struct ThemeInputRec {
+	uint32_t id;
+	const char *name;
+};
+
+ThemeInputRec themeInputs[] = {
+	{ Theme_Basic, "Basic" },
+	{ Theme_Festive, "Festive" },
+	{ Theme_Holidays, "Holidays" },
+	{ Theme_Party, "Party" },
+	{ Theme_Spooky, "Spooky" },
+	{ Theme_Storm, "Storm" },
+	{ Theme_Space, "Space" },
+	{ Theme_Emergency, "Emergency" },
+};
+
+constexpr size_t themeInputCount = sizeof(themeInputs) / sizeof(*themeInputs);
 
 struct Theme_Control : Service::Television {
 	SpanCharacteristic *active;
@@ -1468,32 +1481,18 @@ struct Theme_Control : Service::Television {
 		
 		TLV8 orderTLV;
 
-		orderTLV.add(1, Theme_Basic);
-		orderTLV.add(0);
-		orderTLV.add(1, Theme_Festive);
-		orderTLV.add(0);
-		orderTLV.add(1, Theme_Holidays);
-		orderTLV.add(0);
-		orderTLV.add(1, Theme_Party);
-		orderTLV.add(0);
-		orderTLV.add(1, Theme_Spooky);
-		orderTLV.add(0);
-		orderTLV.add(1, Theme_Storm);
-		orderTLV.add(0);
-		orderTLV.add(1, Theme_Space);
-		orderTLV.add(0);
-		orderTLV.add(1, Theme_Emergency);
+		for (auto i=0; i<themeInputCount; i++) {
+			orderTLV.add(1, themeInputs[i].id);
+			if (i < themeInputCount - 1) {
+				orderTLV.add(0);
+			}
+		}
 
 		displayOrder = new Characteristic::DisplayOrder(orderTLV);
 
-		this->addLink(new TVInput(Theme_Basic, "Basic"))
-			->addLink(new TVInput(Theme_Festive, "Festive"))
-			->addLink(new TVInput(Theme_Holidays, "Holidays"))
-			->addLink(new TVInput(Theme_Party, "Party"))
-			->addLink(new TVInput(Theme_Spooky, "Spooky"))
-			->addLink(new TVInput(Theme_Storm, "Storm"))
-			->addLink(new TVInput(Theme_Space, "Space"))
-			->addLink(new TVInput(Theme_Emergency, "Emergency"));
+		for (auto i=0; i<themeInputCount; i++) {
+			this->addLink(new TVInput(themeInputs[i].id, themeInputs[i].name));
+		}
 
 		updateTheme();
 	}
@@ -1501,13 +1500,13 @@ struct Theme_Control : Service::Television {
 	void updateTheme() {
 		setTheme(activeID->getNewVal());
 	}
-	boolean update() override {
+	boolean update() {
 		if (activeID->updated()) {
 			updateTheme();
 		}
 		return true;
 	}
-	void loop() override {
+	void loop() {
 		if (active->getVal() != 1) {
 			active->setVal(1);
 		}
@@ -1552,7 +1551,7 @@ void setup() {
 	}
 	
 	#ifdef XDEBUG
-	flashIndicator(flashColor, 10, 150);
+	flashIndicator(flashColor, 15, 150);
 	setIndicator(startColor);
 	#endif
 
@@ -1562,8 +1561,8 @@ void setup() {
 	SerPrintf("Setup LEDs...\n");
 	buildGammaTable();
 	clearStrip();
-	updateStrip();
 	updateDirectionPixels(false, false);
+	updateStrip();
 	setupSoundColors();
 
 	SerPrintf("Calibrate Magnet Sensor...\n");
@@ -1670,7 +1669,7 @@ void loop() {
 	static uint32_t maxLEDTimeMS = 0;
 	static uint32_t lastStripUpdate = 0;
 	static uint32_t stripUpdateCount = 0;
-	if ((now - lastStripUpdate) >= updatePeriod()) {
+	if ((now - lastStripUpdate) >= stripUpdatePeriod()) {
 		lastStripUpdate = now;
 		updateUpperPixelAnimation();
 		updateLowerPixelAnimation();
@@ -1678,8 +1677,7 @@ void loop() {
 		updateStrip();
 		stripUpdateCount++;
 	}
-	uint32_t ledProcessingTime = millis() - now;
-	maxLEDTimeMS = max(maxLEDTimeMS, ledProcessingTime);
+	maxLEDTimeMS = max(maxLEDTimeMS, millis() - now);
 
 	static uint32_t lastSensorCheck = 0;
 	if ((now - lastSensorCheck) >= 5) {
@@ -1731,8 +1729,7 @@ void loop() {
 	static uint32_t maxAudioTimeMS = 0;
 	uint32_t audioStartTime = millis();
 	updateAudio();
-	uint32_t audioProcessingTime = millis() - audioStartTime;
-	maxAudioTimeMS = max(maxAudioTimeMS, audioProcessingTime);
+	maxAudioTimeMS = max(maxAudioTimeMS, millis() - audioStartTime);
 
 	#ifdef SHOW_STATUS
 	static uint32_t updateTime = 0;
