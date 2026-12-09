@@ -9,6 +9,7 @@ final class TrolleyAudio {
     private var bell: AVAudioPlayer?
     private var effect: AVAudioPlayer?
     private var musicName: String?
+    private var effectRevision = 0
     private var analysis = [String: AudioSamples]()
 
     init() {
@@ -21,6 +22,10 @@ final class TrolleyAudio {
     }
 
     func synchronize(with trolley: TrolleySimulation) {
+        if effectRevision != trolley.effectRevision {
+            effect?.stop(); effect = nil
+            effectRevision = trolley.effectRevision
+        }
         let desired = trolley.moving ? trolley.theme.music : nil
         if desired != musicName {
             music?.stop()

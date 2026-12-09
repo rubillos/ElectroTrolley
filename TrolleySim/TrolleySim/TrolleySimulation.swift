@@ -43,7 +43,7 @@ enum SimulatorTheme: Int, CaseIterable, Identifiable {
         case .party: .hue(0.85)
         case .spooky: .purple
         case .storm: .init(0.2, 0.4, 1)
-        case .space: .red
+        case .space: .init(0.3, 0.5, 1)
         case .emergency: .blue
         case .winterBells: .init(0.72, 0.9, 1)
         case .sugarPlum: .init(0.8, 0.3, 0.85)
@@ -205,6 +205,8 @@ final class TrolleySimulation {
     private var winterBells = WinterBellsAnimation()
     private var sugarPlum = SugarPlumAnimation()
     private var northernLights = NorthernLightsAnimation()
+    private var space = SpaceAnimation()
+    private(set) var effectRevision = 0
     private var sounds: [String] = []
     private var settingsSaveTime: Double?
     private let defaults: UserDefaults?
@@ -243,6 +245,7 @@ final class TrolleySimulation {
         case .speed: speed
         case .lighting: lighting
         case .volume: volume
+        case .minMotorSpeed, .maxMotorSpeed, .motorPWM, .defaultSpeed: TrolleyMotorSettings.defaultValue(for: setting)
         }
     }
 
@@ -250,11 +253,13 @@ final class TrolleySimulation {
         switch setting {
         case .theme:
             guard let next = SimulatorTheme(rawValue: value), next != theme else { return }
+            if theme == .space || next == .space { recordSpaceSound(.cancel) }
             theme = next
             themeTime = 0; effectTime = 0; effectCountdown = Double.random(in: 4...8)
             winterBells = WinterBellsAnimation()
             sugarPlum = SugarPlumAnimation()
             northernLights = NorthernLightsAnimation()
+            space.reset(speed: motorSpeed, target: targetMotorSpeed)
         case .auto:
             automatic = value != 0
             autoPhase = .stopping
@@ -264,6 +269,7 @@ final class TrolleySimulation {
             requestSpeed(max(-100, min(100, value)))
         case .lighting: lighting = max(0, min(100, value))
         case .volume: volume = max(0, min(100, value))
+        case .minMotorSpeed, .maxMotorSpeed, .motorPWM, .defaultSpeed: return
         }
         if setting == .theme || setting == .lighting || setting == .volume {
             settingsSaveTime = elapsed + 1
@@ -277,6 +283,14 @@ final class TrolleySimulation {
         speed = value
         targetMotorSpeed = value == 0 ? 0 : (30 + abs(Double(value)) * 0.45) * (value < 0 ? -1 : 1)
         if targetMotorSpeed != 0 { lastMovingTarget = targetMotorSpeed }
+        if theme == .space { recordSpaceSound(space.command(speed: motorSpeed, target: targetMotorSpeed)) }
+    }
+
+    private func recordSpaceSound(_ sound: SpaceAnimation.Sound) {
+        guard sound != .none else { return }
+        effectRevision += 1
+        sounds.removeAll { !$0.hasPrefix("ding-") }
+        if let filename = sound.filename { sounds.append(filename) }
     }
 
     func takeSounds() -> [String] {
@@ -337,6 +351,8 @@ final class TrolleySimulation {
             sugarPlum.advance(by: dt, moving: moving, stoppingFade: stoppingFade, sourceEnergy: energy)
         } else if theme == .northernLights {
             northernLights.advance(by: dt, moving: moving, stoppingFade: stoppingFade, sourceEnergy: energy)
+        } else if theme == .space {
+            recordSpaceSound(space.advance(by: dt, speed: motorSpeed))
         }
         updateLights(spectrum: spectrum, energy: energy)
         if let deadline = settingsSaveTime, elapsed >= deadline { saveSettings() }
@@ -371,14 +387,14 @@ final class TrolleySimulation {
             let x = Double(i)
             var color = LampColor.cyan
             switch theme {
-            case .basic, .space, .holidays:
-                color = theme == .space ? .red : theme == .holidays ? .green : .cyan
+            case .basic, .holidays:
+                color = theme == .holidays ? .green : .cyan
                 let period = theme == .basic ? 8.0 : 16.0
                 let d = abs((x - dotPosition).truncatingRemainder(dividingBy: period))
                 let distance = min(d, period - d)
                 let width = theme == .holidays ? 4 : max(0.3, 1.5 * abs(motorSpeed) / 75)
                 if (moving || theme == .holidays) && distance < width {
-                    color = color.mixed(with: theme == .space ? .warmWhite : .red, amount: min(1, width - distance))
+                    color = color.mixed(with: .red, amount: min(1, width - distance))
                 }
                 if theme == .holidays && moving && Int.random(in: 0..<600) == 0 { color = .warmWhite }
             case .festive:
@@ -398,11 +414,13 @@ final class TrolleySimulation {
                 color = sugarPlum.upper(i)
             case .northernLights:
                 color = northernLights.upper(i)
+            case .space:
+                color = space.upper(i)
             case .emergency:
                 let cluster = [0, 1, 4, 5].contains(i) ? -1 : [10, 11, 14, 15].contains(i) ? 1 : 0
                 color = cluster != 0 && (!moving || (cluster == -1 ? leftFlash : rightFlash)) ? .blue : .black
             }
-            frame.upper[i] = color.lit(at: lighting, direct: theme == .storm || theme == .space || theme == .emergency)
+            frame.upper[i] = color.lit(at: lighting, direct: theme == .storm || theme == .emergency)
         }
         for i in 0..<24 {
             var color = LampColor.warmWhite
@@ -425,6 +443,7 @@ final class TrolleySimulation {
             case .winterBells: color = winterBells.lower(i)
             case .sugarPlum: color = sugarPlum.lower(i)
             case .northernLights: color = northernLights.lower(i)
+            case .space: color = space.lower(i)
             case .emergency:
                 if moving { color = (i < 12) == (emergencyStep < 10) ? .blue : .black }
             default: break

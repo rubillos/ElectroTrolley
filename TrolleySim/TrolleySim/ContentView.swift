@@ -131,13 +131,13 @@ struct ContentView: View {
             }
             Divider()
             HStack(spacing: 8) {
-                Button { setManualSpeed(-50) } label: {
+                Button { setManualSpeed(-5) } label: {
                     Image(systemName: "play.fill")
                         .scaleEffect(x: -1, y: 1)
                         .frame(width: 20)
                 }
                 .accessibilityLabel("Reverse")
-                .accessibilityHint("Sets reverse speed to 50 percent and turns off Auto")
+                .accessibilityHint("Sets reverse speed to 5 percent and turns off Auto")
                 .help("Reverse")
                 Button { setManualSpeed(0) } label: {
                     Image(systemName: "stop.fill").frame(width: 20)
@@ -145,11 +145,11 @@ struct ContentView: View {
                 .accessibilityLabel("Stop")
                 .accessibilityHint("Stops the trolley and turns off Auto")
                 .help("Stop")
-                Button { setManualSpeed(50) } label: {
+                Button { setManualSpeed(5) } label: {
                     Image(systemName: "play.fill").frame(width: 20)
                 }
                 .accessibilityLabel("Forward")
-                .accessibilityHint("Sets forward speed to 50 percent and turns off Auto")
+                .accessibilityHint("Sets forward speed to 5 percent and turns off Auto")
                 .help("Forward")
                 Spacer(minLength: 0)
                 Toggle("Auto", isOn: Binding(get: { trolley.automatic }, set: { trolley.set(.auto, to: $0 ? 1 : 0) }))

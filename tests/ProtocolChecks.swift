@@ -47,8 +47,55 @@ struct ProtocolChecks {
         let result = try TrolleyResult(data: Data([1, 255, 3, 0]))
         precondition(result.sequence == 255 && result.setting == 3 && result.status == 0)
         rejects { _ = try TrolleyResult(data: Data([1, 0, 3])) }
-        rejects { _ = try TrolleyResult(data: Data([1, 0, 3, 7])) }
+        let pwmFailure = try TrolleyResult(data: Data([1, 0, 8, 7]))
+        precondition(pwmFailure.status == 7)
+        rejects { _ = try TrolleyResult(data: Data([1, 0, 3, 8])) }
         rejects { _ = try TrolleyResult(data: Data([2, 0, 3, 0])) }
+
+        let motor = try TrolleyMotorSettings(data: Data(contentsOf: directory.appendingPathComponent("motor.bin")))
+        precondition(motor.minimum == 12 && motor.maximum == 88 && motor.pwmIndex == 5 && motor.defaultSpeed == 37)
+        precondition(motor.value(for: .minMotorSpeed) == 12 && motor.value(for: .maxMotorSpeed) == 88)
+        precondition(motor.value(for: .defaultSpeed) == 37 && TrolleyMotorSettings.defaultValue(for: .defaultSpeed) == 5)
+        precondition(motor.supportsDefaultSpeed)
+        let earlierMotor = try TrolleyMotorSettings(data: Data([1, 30, 75, 2]))
+        precondition(!earlierMotor.supportsDefaultSpeed && earlierMotor.defaultSpeed == 5)
+        let frequencyBytes = Array(try Data(contentsOf: directory.appendingPathComponent("frequencies.bin")))
+        let frequencies = stride(from: 0, to: frequencyBytes.count, by: 2).map {
+            Int(frequencyBytes[$0]) | Int(frequencyBytes[$0 + 1]) << 8
+        }
+        precondition(frequencies == TrolleyMotorSettings.pwmFrequencies)
+        for invalid: [UInt8] in [[], [1, 30, 75], [1, 30, 75, 2, 5, 0],
+                                  [2, 30, 75, 2, 5], [1, 75, 75, 2, 5], [1, 76, 75, 2, 5],
+                                  [1, 0, 101, 2, 5], [1, 30, 75, 6, 5], [1, 30, 75, 2, 4], [1, 30, 75, 2, 51]] {
+            rejects { _ = try TrolleyMotorSettings(data: Data(invalid)) }
+        }
+        for index in TrolleyMotorSettings.pwmFrequencies.indices {
+            let limits = try TrolleyMotorSettings(data: Data([1, 0, 100, UInt8(index), 5]))
+            precondition(limits.minimum < limits.maximum && limits.pwmIndex == index)
+        }
+
+        // Each active side devotes 75% of travel to 0...30 and its last 25% to 30...100.
+        for position in [-10.0, -5, 0, 5, 10] {
+            precondition(SpeedSliderScale.speed(at: position) == 0)
+        }
+        for (position, speed) in [(-100.0, -100), (-88.75, -65), (-77.5, -30), (-43.75, -15), (-21.25, -5), (-12.25, -1),
+                                   (12.25, 1), (21.25, 5), (43.75, 15), (77.5, 30), (88.75, 65), (100, 100)] {
+            precondition(SpeedSliderScale.speed(at: position) == speed)
+            precondition(abs(SpeedSliderScale.position(for: speed) - position) < 0.000001)
+        }
+        // Readback and release center a stop, and never move a nonzero preset into the zero zone.
+        precondition(SpeedSliderScale.position(for: 0) == 0)
+        for speed in -100...100 {
+            let position = SpeedSliderScale.position(for: speed)
+            precondition(SpeedSliderScale.speed(at: position) == speed)
+            precondition(speed == 0 || abs(position) > SpeedSliderScale.centerLimit)
+        }
+        let mappedSpeeds = (-1000...1000).map { SpeedSliderScale.speed(at: Double($0) / 10) }
+        precondition(mappedSpeeds == mappedSpeeds.sorted())
+        precondition(SpeedSliderScale.speed(at: -150) == -100)
+        precondition(SpeedSliderScale.speed(at: 150) == 100)
+        precondition(SpeedSliderScale.position(for: -150) == -100)
+        precondition(SpeedSliderScale.position(for: 150) == 100)
 
         var detent = SpeedDetent()
         precondition(detent.apply(100) == 100)
@@ -71,7 +118,12 @@ struct ProtocolChecks {
         }
         precondition(Array(packets.prefix(4)) == [1, 254, 3, 156])
         precondition(packets[9] == 0) // sequence wraps on the third packet
+        let motorCommands: [(TrolleyProtocol.Setting, Int)] = [(.minMotorSpeed, 12), (.maxMotorSpeed, 88), (.motorPWM, 5), (.defaultSpeed, 37)]
+        for (setting, value) in motorCommands {
+            packets.append(TrolleyProtocol.packet(sequence: sequence, setting: setting, value: value))
+            sequence &+= 1
+        }
         try packets.write(to: directory.appendingPathComponent("commands.bin"))
-        print("Swift protocol checks passed (catalog, signed speed, malformed data, and sticky zero).")
+        print("Swift protocol checks passed (catalog, signed speed, motor limits/PWM, malformed data, iOS center zone, and simulator sticky zero).")
     }
 }

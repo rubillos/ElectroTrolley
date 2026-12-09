@@ -7,9 +7,14 @@ enum TrolleyProtocol {
     static let result = "d7b10002-6e89-4b4a-a2c4-3f9049e62410"
     static let state = "d7b10003-6e89-4b4a-a2c4-3f9049e62410"
     static let catalog = "d7b10004-6e89-4b4a-a2c4-3f9049e62410"
+    static let motorSettings = "d7b10005-6e89-4b4a-a2c4-3f9049e62410"
 
     enum Setting: UInt8, CaseIterable {
-        case theme = 1, auto, speed, lighting, volume
+        case theme = 1, auto, speed, lighting, volume, minMotorSpeed, maxMotorSpeed, motorPWM, defaultSpeed
+
+        var isMotorSetting: Bool {
+            self == .minMotorSpeed || self == .maxMotorSpeed || self == .motorPWM || self == .defaultSpeed
+        }
     }
 
     static func packet(sequence: UInt8, setting: Setting, value: Int) -> Data {
@@ -24,6 +29,7 @@ enum TrolleyProtocol {
         case 4: "The setting is out of range."
         case 5: "That theme is unavailable."
         case 6: "The trolley is busy. Try the control again."
+        case 7: "The trolley could not change its motor PWM frequency."
         default: "Unexpected command result (\(status))."
         }
     }
@@ -94,6 +100,7 @@ struct TrolleyState: Equatable {
         case .speed: speed
         case .lighting: lighting
         case .volume: volume
+        case .minMotorSpeed, .maxMotorSpeed, .motorPWM, .defaultSpeed: TrolleyMotorSettings.defaultValue(for: setting)
         }
     }
 }
@@ -106,12 +113,88 @@ struct TrolleyResult {
     init(data: Data) throws {
         let bytes = Array(data)
         guard bytes.count == 4, bytes[0] == TrolleyProtocol.version,
-              bytes[3] <= 6 || bytes[3] == 255 else {
+              bytes[3] <= 7 || bytes[3] == 255 else {
             throw TrolleyProtocolError.invalid("Invalid trolley command confirmation.")
         }
         sequence = bytes[1]
         setting = bytes[2]
         status = bytes[3]
+    }
+}
+
+struct TrolleyMotorSettings: Equatable {
+    static let pwmFrequencies = [50, 100, 500, 1000, 2500, 5000]
+
+    let minimum: Int
+    let maximum: Int
+    let pwmIndex: Int
+    let defaultSpeed: Int
+    let supportsDefaultSpeed: Bool
+
+    init(data: Data) throws {
+        let bytes = Array(data)
+        guard (bytes.count == 4 || bytes.count == 5), bytes[0] == TrolleyProtocol.version,
+              bytes[1] < bytes[2], bytes[2] <= 100,
+              Int(bytes[3]) < Self.pwmFrequencies.count else {
+            throw TrolleyProtocolError.invalid("The trolley reported invalid motor settings.")
+        }
+        let defaultSpeed = bytes.count == 5 ? Int(bytes[4]) : 5
+        guard (5...50).contains(defaultSpeed) else {
+            throw TrolleyProtocolError.invalid("The trolley reported an invalid Default Speed.")
+        }
+        minimum = Int(bytes[1])
+        maximum = Int(bytes[2])
+        pwmIndex = Int(bytes[3])
+        self.defaultSpeed = defaultSpeed
+        supportsDefaultSpeed = bytes.count == 5
+    }
+
+    func value(for setting: TrolleyProtocol.Setting) -> Int {
+        switch setting {
+        case .minMotorSpeed: minimum
+        case .maxMotorSpeed: maximum
+        case .motorPWM: pwmIndex
+        case .defaultSpeed: defaultSpeed
+        default: 0
+        }
+    }
+
+    static func defaultValue(for setting: TrolleyProtocol.Setting) -> Int {
+        switch setting {
+        case .minMotorSpeed: 30
+        case .maxMotorSpeed: 75
+        case .motorPWM: 2
+        case .defaultSpeed: 5
+        default: 0
+        }
+    }
+}
+
+enum SpeedSliderScale {
+    // Positions use -100...100, so ±10 occupies 10% of the full slider travel.
+    static let centerLimit = 10.0
+    static let slowTravelFraction = 0.75
+    static let slowSpeedLimit = 30.0
+
+    static func speed(at position: Double) -> Int {
+        let position = max(-100, min(100, position))
+        let travel = max(0, abs(position) - centerLimit) / (100 - centerLimit)
+        let magnitude = travel <= slowTravelFraction
+            ? travel / slowTravelFraction * slowSpeedLimit
+            : slowSpeedLimit + (travel - slowTravelFraction) / (1 - slowTravelFraction) * (100 - slowSpeedLimit)
+        let speed = Int(magnitude.rounded())
+        return position < 0 ? -speed : speed
+    }
+
+    static func position(for speed: Int) -> Double {
+        let speed = max(-100, min(100, speed))
+        guard speed != 0 else { return 0 }
+        let speedMagnitude = Double(abs(speed))
+        let travel = speedMagnitude <= slowSpeedLimit
+            ? speedMagnitude / slowSpeedLimit * slowTravelFraction
+            : slowTravelFraction + (speedMagnitude - slowSpeedLimit) / (100 - slowSpeedLimit) * (1 - slowTravelFraction)
+        let magnitude = centerLimit + travel * (100 - centerLimit)
+        return speed < 0 ? -magnitude : magnitude
     }
 }
 

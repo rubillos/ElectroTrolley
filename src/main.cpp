@@ -17,6 +17,7 @@ using namespace TrolleyProtocol;
 #include "WinterBells.h"
 #include "HolidayAnimations.h"
 #include "PassengerAnimation.h"
+#include "SpaceAnimation.h"
 
 //--------------------------------------------
 
@@ -91,13 +92,19 @@ constexpr uint32_t motorUpdatePeriodMS = 1000 / motorUpdateRate;
 constexpr float motorAccelerationTime = 2.0; // Time in seconds to go from 0 to full speed
 constexpr float motorAcceleration = controlFullScale / (motorAccelerationTime * motorUpdateRate); // Speed change per loop iteration
 
-constexpr uint16_t motorPWMFrequency = 500;
+uint8_t motorPWMIndex = 2;
+uint16_t motorPWMFrequency = 500;
 
 constexpr uint8_t motorPWMResolution = 10;
 constexpr uint16_t motorPWMFullScale = (1 << motorPWMResolution) - 1;
 
-constexpr float minMotorSpeed = 30.0f;
-constexpr float maxMotorSpeed = 75.0f;
+float minMotorSpeed = 30.0f;
+float maxMotorSpeed = 75.0f;
+uint8_t defaultSpeedPercent = 5;
+
+MotorSettings currentMotorSettings() {
+	return {uint8_t(minMotorSpeed), uint8_t(maxMotorSpeed), motorPWMIndex, defaultSpeedPercent};
+}
 
 float currentSpeed = 0.0;
 float targetSpeed = 0.0;
@@ -141,6 +148,9 @@ enum AudioFileEnum {
 	audioFileCarolBells,
 	audioFileSugarPlum,
 	audioFileWizards,
+	audioFileWarpDeparture,
+	audioFileWarpReverse,
+	audioFileWarpArrival,
 
 	audioFileCount
 };
@@ -165,6 +175,9 @@ AudioFileRec audioFilesList[audioFileCount] = {
 	{ "/CarolBells.mp3", soundChannelMusic },
 	{ "/sugarplum.mp3", soundChannelMusic },
 	{ "/wizards.mp3", soundChannelMusic },
+	{ "/warp-departure.wav", soundChannelSFX2 },
+	{ "/warp-reverse.wav", soundChannelSFX2 },
+	{ "/warp-arrival.wav", soundChannelSFX2 },
 };
 
 constexpr uint32_t mixerSampleCount = 64;
@@ -249,10 +262,23 @@ int32_t themeIndex = -1;
 WinterBells::Animation winterBells;
 HolidayAnimations::SugarPlum sugarPlum;
 HolidayAnimations::NorthernLights northernLights;
+Space::Animation spaceAnimation;
+uint32_t spaceLastFrame = 0;
 uint32_t musicThemeLastFrame = 0;
+
+void handleSpaceSound(Space::Sound sound) {
+	switch (sound) {
+		case Space::Sound::departure: playSound(audioFileWarpDeparture); break;
+		case Space::Sound::reverse: playSound(audioFileWarpReverse); break;
+		case Space::Sound::arrival: playSound(audioFileWarpArrival); break;
+		case Space::Sound::cancel: stopSound(soundChannelSFX2); break;
+		default: break;
+	}
+}
 
 void setTheme(ThemeType theme) {
 	if (theme != lightingTheme) {
+		if (lightingTheme == Theme_Space || theme == Theme_Space) stopSound(soundChannelSFX2);
 		lightingTheme = theme;
 		lastThemeChangeTime = millis();
 		themeIndex = -1;
@@ -260,6 +286,8 @@ void setTheme(ThemeType theme) {
 		winterBells.reset();
 		sugarPlum.reset();
 		northernLights.reset();
+		spaceAnimation.reset(currentSpeed, targetSpeed);
+		spaceLastFrame = millis();
 		musicThemeLastFrame = millis();
 		SerPrintf("Theme selected: %d\n", lightingTheme);
 	}
@@ -932,26 +960,14 @@ void updateUpperPixelAnimation() {
 			drawSpeed = false;
 			break;
 		}
-		// Build - 	Bright red fade up
-		// Warp - 	Red fades down, Bright white moving dot - Speed to 100%
-		// Travel - Bright white moving dot					- Speed to 100%
-		// Settle - dot narrows
 		case Theme_Space: {
-			static TrolleyPixel colorSpaceTop = RGBWPixel(255, 0, 0, 0, true);
-			static uint32_t spaceDelay = 0;
-			dotColor = colorSparkle;
-			dotCount = 1;
-			themeIndex++;
-			if (themeIndex == 0) {
-				spaceDelay = random(5, 10) * stripUpdateRate();
+			const uint32_t now = millis();
+			handleSpaceSound(spaceAnimation.advance(float(now - spaceLastFrame) / 1000, currentSpeed));
+			spaceLastFrame = now;
+			for (unsigned i = 0; i < topStripPixelCount; ++i) {
+				setPixel(musicThemePixel(spaceAnimation.upper(i)), topStripStartIndex + i);
 			}
-			else if (themeIndex == spaceDelay) {
-				// playSound(audioFileSpace);
-			}
-			else if (themeIndex > spaceDelay && !soundIsPlaying(soundChannelMusic)) {
-				themeIndex = -1;
-			}
-			setUpperPixels(colorSpaceTop);
+			drawSpeed = false;
 			break;
 		}
 	}
@@ -1014,6 +1030,12 @@ constexpr size_t flickerColorCount = sizeof(flickerColors) / sizeof(*flickerColo
 
 void updateLowerPixelAnimation() {
 	switch (lightingTheme) {
+		case Theme_Space: {
+			for (unsigned i = 0; i < bottomStripPixelCount; ++i) {
+				setLowerPixels(musicThemePixel(spaceAnimation.lower(i)), i, 1);
+			}
+			break;
+		}
 		case Theme_WinterBells:
 		case Theme_SugarPlum:
 		case Theme_NorthernLights: {
@@ -1136,6 +1158,26 @@ void updateMotorPWM() {
 	}
 }
 
+bool changeMotorPWM(uint8_t index) {
+	const uint16_t frequency = motorPWMFrequencies[index];
+	if (frequency == motorPWMFrequency) return true;
+	// Reconfigure both directions with their outputs off, then restore the current duty.
+	ledcWrite(pinDRV8871ForwardPWM, 0);
+	ledcWrite(pinDRV8871ReversePWM, 0);
+	const bool forward = ledcChangeFrequency(pinDRV8871ForwardPWM, frequency, motorPWMResolution) != 0;
+	const bool reverse = ledcChangeFrequency(pinDRV8871ReversePWM, frequency, motorPWMResolution) != 0;
+	if (!forward || !reverse) {
+		const bool restoredForward = ledcChangeFrequency(pinDRV8871ForwardPWM, motorPWMFrequency, motorPWMResolution) != 0;
+		const bool restoredReverse = ledcChangeFrequency(pinDRV8871ReversePWM, motorPWMFrequency, motorPWMResolution) != 0;
+		if (restoredForward && restoredReverse) updateMotorPWM();
+		return false;
+	}
+	motorPWMIndex = index;
+	motorPWMFrequency = frequency;
+	updateMotorPWM();
+	return true;
+}
+
 void updateMotorSpeed() {
 	static uint32_t lastMotorUpdate = 0;
 	uint32_t now = millis();
@@ -1218,21 +1260,11 @@ void updateMotorSpeed() {
 }
 
 float motorSpeedToControlSpeed(float speed) {
-	if (speed == 0) {
-		return 0;
-	}
-	else {
-		return (abs(speed) - minMotorSpeed) / (maxMotorSpeed - minMotorSpeed) * 100.f * (speed >= 0 ? 1.0f : -1.0f);
-	}
+	return currentMotorSettings().controlSpeed(speed);
 }
 
 float controlSpeedToMotorSpeed(float speed) {
-	if (speed == 0) {
-		return 0;
-	}
-	else {
-		return (abs(speed) / 100.f * (maxMotorSpeed - minMotorSpeed) + minMotorSpeed) * (speed >= 0 ? 1.0f : -1.0f);
-	}
+	return currentMotorSettings().motorSpeed(speed);
 }
 
 void setMotorSpeed(float speed, bool immediate=false) {
@@ -1252,6 +1284,7 @@ void setMotorSpeed(float speed, bool immediate=false) {
 		lastTargetSpeed = speed;
 	}
 	targetSpeed = speed;
+	if (lightingTheme == Theme_Space) handleSpaceSound(spaceAnimation.command(currentSpeed, targetSpeed));
 
 	if (immediate) {
 		currentSpeed = targetSpeed;
@@ -1373,10 +1406,14 @@ State readControlState() {
 	state.speed = int8_t(lroundf(motorSpeedToControlSpeed(targetSpeed)));
 	state.lighting = lightingPercent;
 	state.volume = volumePercent;
+	state.motor = currentMotorSettings();
 	return state;
 }
 
-void applyControlCommand(const Command& command) {
+Status applyControlCommand(const Command& command) {
+	const auto status = currentMotorSettings().validate(command);
+	if (status != Status::OK) return status;
+	const float requestedSpeed = motorSpeedToControlSpeed(targetSpeed);
 	switch (command.setting) {
 		case Setting::Theme:
 			setTheme(static_cast<ThemeType>(command.value));
@@ -1385,11 +1422,11 @@ void applyControlCommand(const Command& command) {
 			autoMode = command.value != 0;
 			if (autoMode) startAutoMode();
 			else setMotorSpeed(0);
-			return;
+			return Status::OK;
 		case Setting::Speed:
 			autoMode = false;
 			setMotorSpeed(command.signedValue());
-			return;
+			return Status::OK;
 		case Setting::Lighting:
 			lightingPercent = command.value;
 			applyLighting();
@@ -1398,9 +1435,24 @@ void applyControlCommand(const Command& command) {
 			volumePercent = command.value;
 			applyVolume();
 			break;
+		case Setting::MinMotorSpeed:
+			minMotorSpeed = command.value;
+			setMotorSpeed(requestedSpeed);
+			break;
+		case Setting::MaxMotorSpeed:
+			maxMotorSpeed = command.value;
+			setMotorSpeed(requestedSpeed);
+			break;
+		case Setting::MotorPWM:
+			if (!changeMotorPWM(command.value)) return Status::MotorPWMFailed;
+			break;
+		case Setting::DefaultSpeed:
+			defaultSpeedPercent = command.value;
+			break;
 	}
 	settingsDirty = true;
 	lastSettingChange = millis();
+	return Status::OK;
 }
 
 void restoreSettings() {
@@ -1410,6 +1462,17 @@ void restoreSettings() {
 	lightingTheme = validTheme(theme) ? static_cast<ThemeType>(theme) : Theme_Basic;
 	lightingPercent = min(uint8_t(100), controlPreferences.getUChar("lighting", 50));
 	volumePercent = min(uint8_t(100), controlPreferences.getUChar("volume", 100));
+	const uint8_t minimum = controlPreferences.getUChar("motorMin", 30);
+	const uint8_t maximum = controlPreferences.getUChar("motorMax", 75);
+	if (minimum < maximum && maximum <= 100) {
+		minMotorSpeed = minimum;
+		maxMotorSpeed = maximum;
+	}
+	motorPWMIndex = controlPreferences.getUChar("motorPWM", 2);
+	if (motorPWMIndex >= motorPWMFrequencies.size()) motorPWMIndex = 2;
+	motorPWMFrequency = motorPWMFrequencies[motorPWMIndex];
+	defaultSpeedPercent = controlPreferences.getUChar("defaultSpeed", 5);
+	if (defaultSpeedPercent < 5 || defaultSpeedPercent > 50) defaultSpeedPercent = 5;
 }
 
 void saveSettingsIfNeeded() {
@@ -1418,7 +1481,11 @@ void saveSettingsIfNeeded() {
 	const bool savedTheme = controlPreferences.putUChar("theme", lightingTheme) == 1;
 	const bool savedLighting = controlPreferences.putUChar("lighting", lightingPercent) == 1;
 	const bool savedVolume = controlPreferences.putUChar("volume", volumePercent) == 1;
-	settingsDirty = !(savedTheme && savedLighting && savedVolume);
+	const bool savedMinimum = controlPreferences.putUChar("motorMin", uint8_t(minMotorSpeed)) == 1;
+	const bool savedMaximum = controlPreferences.putUChar("motorMax", uint8_t(maxMotorSpeed)) == 1;
+	const bool savedPWM = controlPreferences.putUChar("motorPWM", motorPWMIndex) == 1;
+	const bool savedDefaultSpeed = controlPreferences.putUChar("defaultSpeed", defaultSpeedPercent) == 1;
+	settingsDirty = !(savedTheme && savedLighting && savedVolume && savedMinimum && savedMaximum && savedPWM && savedDefaultSpeed);
 	lastSettingChange = millis();
 }
 
@@ -1432,6 +1499,7 @@ void setup() {
 	
 	indicator.begin();
 	lightStrip.begin();
+	restoreSettings();
 	ledcAttach(pinDRV8871ForwardPWM, motorPWMFrequency, motorPWMResolution);
 	ledcAttach(pinDRV8871ReversePWM, motorPWMFrequency, motorPWMResolution);
 	updateMotorPWM();
@@ -1445,7 +1513,6 @@ void setup() {
 	SerPrintf("ElectroTrolley Startup\n");
 
 	SerPrintf("Setup LEDs...\n");
-	restoreSettings();
 	buildGammaTable();
 	clearStrip();
 	updateDirectionPixels(false, false);

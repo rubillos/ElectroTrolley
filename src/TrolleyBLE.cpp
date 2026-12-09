@@ -9,7 +9,9 @@ namespace {
 using namespace TrolleyProtocol;
 NimBLECharacteristic* stateCharacteristic = nullptr;
 NimBLECharacteristic* resultCharacteristic = nullptr;
+NimBLECharacteristic* motorSettingsCharacteristic = nullptr;
 std::array<uint8_t, 6> lastState{};
+std::array<uint8_t, 5> lastMotorSettings{};
 std::atomic<bool> hasConnection{false};
 std::atomic<uint32_t> session{0};
 std::atomic<uint16_t> controllingConnection{BLE_HS_CONN_HANDLE_NONE};
@@ -76,10 +78,13 @@ bool begin(const TrolleyProtocol::State& initialState) {
     resultCharacteristic = service->createCharacteristic(resultUUID, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::INDICATE);
     stateCharacteristic = service->createCharacteristic(stateUUID, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
     auto* themeCatalog = service->createCharacteristic(catalogUUID, NIMBLE_PROPERTY::READ);
-    if (!command || !resultCharacteristic || !stateCharacteristic || !themeCatalog) return false;
+    motorSettingsCharacteristic = service->createCharacteristic(motorSettingsUUID, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
+    if (!command || !resultCharacteristic || !stateCharacteristic || !themeCatalog || !motorSettingsCharacteristic) return false;
     command->setCallbacks(&commandCallbacks);
     lastState = initialState.bytes();
     stateCharacteristic->setValue(lastState.data(), lastState.size());
+    lastMotorSettings = initialState.motor.bytes();
+    motorSettingsCharacteristic->setValue(lastMotorSettings.data(), lastMotorSettings.size());
     const uint8_t emptyResult[] = {version, 0, 0, 255};
     resultCharacteristic->setValue(emptyResult, sizeof(emptyResult));
     const auto entries = catalog();
@@ -93,15 +98,22 @@ bool begin(const TrolleyProtocol::State& initialState) {
 bool connected() { return hasConnection.load(); }
 
 void publish(const TrolleyProtocol::State& state) {
-    if (!stateCharacteristic) return;
+    if (!stateCharacteristic || !motorSettingsCharacteristic) return;
     const auto bytes = state.bytes();
-    if (bytes == lastState) return;
-    lastState = bytes;
-    stateCharacteristic->setValue(bytes.data(), bytes.size());
-    if (connected()) stateCharacteristic->notify();
+    if (bytes != lastState) {
+        lastState = bytes;
+        stateCharacteristic->setValue(bytes.data(), bytes.size());
+        if (connected()) stateCharacteristic->notify();
+    }
+    const auto motor = state.motor.bytes();
+    if (motor != lastMotorSettings) {
+        lastMotorSettings = motor;
+        motorSettingsCharacteristic->setValue(motor.data(), motor.size());
+        if (connected()) motorSettingsCharacteristic->notify();
+    }
 }
 
-void poll(TrolleyProtocol::State (*readState)(), void (*apply)(const TrolleyProtocol::Command&)) {
+void poll(TrolleyProtocol::State (*readState)(), TrolleyProtocol::Status (*apply)(const TrolleyProtocol::Command&)) {
     if (!requests) return;
     Request request{};
     if (xQueueReceive(requests, &request, 0) != pdTRUE) return;
@@ -109,7 +121,7 @@ void poll(TrolleyProtocol::State (*readState)(), void (*apply)(const TrolleyProt
     if (!connected() || request.session != session.load()) return;
     TrolleyProtocol::Command command;
     auto status = TrolleyProtocol::decode(request.bytes, request.length, command);
-    if (status == TrolleyProtocol::Status::OK) apply(command);
+    if (status == TrolleyProtocol::Status::OK) status = apply(command);
     publish(readState());
     result(request, status);
 }

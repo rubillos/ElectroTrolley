@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cmath>
 #include <vector>
 
 namespace TrolleyProtocol {
@@ -13,6 +14,8 @@ inline constexpr char commandUUID[] = "d7b10001-6e89-4b4a-a2c4-3f9049e62410";
 inline constexpr char resultUUID[] = "d7b10002-6e89-4b4a-a2c4-3f9049e62410";
 inline constexpr char stateUUID[] = "d7b10003-6e89-4b4a-a2c4-3f9049e62410";
 inline constexpr char catalogUUID[] = "d7b10004-6e89-4b4a-a2c4-3f9049e62410";
+inline constexpr char motorSettingsUUID[] = "d7b10005-6e89-4b4a-a2c4-3f9049e62410";
+inline constexpr std::array<uint16_t, 6> motorPWMFrequencies{50, 100, 500, 1000, 2500, 5000};
 
 enum ThemeType : uint8_t {
     Theme_Basic = 1, Theme_Festive, Theme_Holidays, Theme_Party,
@@ -36,9 +39,9 @@ inline bool validTheme(uint8_t id) {
     return false;
 }
 
-enum class Setting : uint8_t { Theme = 1, Auto, Speed, Lighting, Volume };
+enum class Setting : uint8_t { Theme = 1, Auto, Speed, Lighting, Volume, MinMotorSpeed, MaxMotorSpeed, MotorPWM, DefaultSpeed };
 enum class Status : uint8_t {
-    OK = 0, Version, UnknownCommand, Length, Range, UnavailableTheme, Busy
+    OK = 0, Version, UnknownCommand, Length, Range, UnavailableTheme, Busy, MotorPWMFailed
 };
 
 struct Command {
@@ -65,10 +68,44 @@ inline Status decode(const uint8_t* bytes, size_t count, Command& command) {
         case Setting::Lighting:
         case Setting::Volume:
             return command.value <= 100 ? Status::OK : Status::Range;
+        case Setting::MinMotorSpeed:
+            return command.value < 100 ? Status::OK : Status::Range;
+        case Setting::MaxMotorSpeed:
+            return command.value > 0 && command.value <= 100 ? Status::OK : Status::Range;
+        case Setting::MotorPWM:
+            return command.value < motorPWMFrequencies.size() ? Status::OK : Status::Range;
+        case Setting::DefaultSpeed:
+            return command.value >= 5 && command.value <= 50 ? Status::OK : Status::Range;
         default:
             return Status::UnknownCommand;
     }
 }
+
+struct MotorSettings {
+    uint8_t minimum = 30;
+    uint8_t maximum = 75;
+    uint8_t pwmIndex = 2;
+    uint8_t defaultSpeed = 5;
+
+    bool valid() const {
+        return minimum < maximum && maximum <= 100 && pwmIndex < motorPWMFrequencies.size()
+            && defaultSpeed >= 5 && defaultSpeed <= 50;
+    }
+    Status validate(const Command& command) const {
+        if (command.setting == Setting::MinMotorSpeed && command.value >= maximum) return Status::Range;
+        if (command.setting == Setting::MaxMotorSpeed && command.value <= minimum) return Status::Range;
+        return Status::OK;
+    }
+    float motorSpeed(float speed) const {
+        if (speed == 0) return 0;
+        return (minimum + std::abs(speed) / 100.0f * (maximum - minimum)) * (speed < 0 ? -1 : 1);
+    }
+    float controlSpeed(float speed) const {
+        if (speed == 0) return 0;
+        return (std::abs(speed) - minimum) / (maximum - minimum) * 100.0f * (speed < 0 ? -1 : 1);
+    }
+    std::array<uint8_t, 5> bytes() const { return {version, minimum, maximum, pwmIndex, defaultSpeed}; }
+};
 
 struct State {
     ThemeType theme = Theme_Basic;
@@ -76,6 +113,7 @@ struct State {
     int8_t speed = 0;
     uint8_t lighting = 50;
     uint8_t volume = 100;
+    MotorSettings motor;
 
     std::array<uint8_t, 6> bytes() const {
         return {version, uint8_t(theme), uint8_t(automatic), uint8_t(speed), lighting, volume};

@@ -184,6 +184,88 @@ import Foundation
             }
         }
 
+        // Space events follow ramped motion, leave the selected speed alone,
+        // and cancel queued/playing effects on Stop, reversal or theme changes.
+        let ship = TrolleySimulation(defaults: nil)
+        ship.set(.theme, to: SimulatorTheme.space.rawValue)
+        precondition(ship.theme.music == nil && ship.takeSounds().isEmpty)
+        ship.set(.speed, to: 50)
+        precondition(ship.takeSounds() == ["ding-2.wav"])
+        ship.advance(by: 0.02)
+        precondition(ship.takeSounds() == ["warp-departure.wav"] && ship.motorSpeed == 1)
+        let charging = ship.lights.upper
+        let launchRevision = ship.effectRevision
+        ship.set(.speed, to: 60)
+        precondition(ship.takeSounds().isEmpty && ship.effectRevision == launchRevision)
+        advance(ship, seconds: 1.4)
+        precondition(ship.motorSpeed == 57 && ship.speed == 60 && ship.takeSounds().isEmpty)
+        precondition(ship.lights.upper != charging)
+        precondition(ship.lights.front.whiteChannel > 0 && ship.lights.rear.red > 0)
+        ship.set(.speed, to: -50)
+        precondition(ship.takeSounds() == ["ding-2.wav"] && ship.effectRevision > launchRevision)
+        var reverseSounds: [String] = []
+        while ship.motorSpeed >= 0 {
+            ship.advance(by: 0.01)
+            reverseSounds += ship.takeSounds()
+        }
+        precondition(reverseSounds == ["warp-reverse.wav"])
+        ship.set(.speed, to: 0)
+        precondition(ship.takeSounds() == ["ding-1.wav", "warp-arrival.wav"])
+        advance(ship, seconds: 0.2)
+        precondition(!ship.moving && ship.boardingRemaining > 0)
+        ship.set(.speed, to: 50)
+        ship.advance(by: 0.01) // Leave the departure queued, then interrupt it.
+        ship.set(.speed, to: 0)
+        precondition(ship.takeSounds() == ["ding-2.wav", "ding-1.wav", "warp-arrival.wav"])
+        advance(ship, seconds: 0.2)
+        ship.set(.speed, to: 50)
+        ship.advance(by: 0.01)
+        let beforeThemeChange = ship.effectRevision
+        ship.set(.theme, to: SimulatorTheme.basic.rawValue)
+        precondition(ship.effectRevision > beforeThemeChange && !ship.takeSounds().contains("warp-departure.wav"))
+        ship.set(.theme, to: SimulatorTheme.space.rawValue)
+        advance(ship, seconds: 0.2)
+        precondition(ship.takeSounds().isEmpty) // Selecting Space while moving adopts cruise.
+        ship.set(.volume, to: 0)
+        let muted = ship.lights.upper
+        advance(ship, seconds: 0.2)
+        precondition(ship.masterGain == 0 && ship.lights.upper != muted)
+        ship.set(.lighting, to: 0)
+        advance(ship, seconds: 0.1)
+        precondition((ship.lights.upper + ship.lights.lower + [ship.lights.front, ship.lights.rear]).allSatisfy { $0 == .black })
+
+        let autoShip = TrolleySimulation(defaults: nil)
+        autoShip.set(.theme, to: SimulatorTheme.space.rawValue)
+        autoShip.set(.auto, to: 1)
+        var departures = 0, arrivals = 0
+        for _ in 0..<9000 {
+            autoShip.advance(by: 1.0 / 30)
+            let sounds = autoShip.takeSounds()
+            departures += sounds.filter { $0 == "warp-departure.wav" }.count
+            arrivals += sounds.filter { $0 == "warp-arrival.wav" }.count
+            precondition(!sounds.contains("warp-reverse.wav"))
+            if departures == 3 { break }
+        }
+        precondition(departures == 3 && arrivals == 2)
+
+        var warp = SpaceAnimation()
+        let spaceFrames = try String(contentsOfFile: CommandLine.arguments[4], encoding: .utf8)
+        for (frame, line) in spaceFrames.split(separator: "\n").enumerated() {
+            let values = line.split(separator: " ").map { Double($0)! }
+            precondition(values.count == 168)
+            if values[0] != 0 { warp.reset(speed: values[2], target: values[3]) }
+            let commandSound = values[1] != 0 ? warp.command(speed: values[2], target: values[3]) : .none
+            precondition(commandSound.rawValue == Int(values[4]), "Space command event differs from firmware")
+            let sound = warp.advance(by: 0.01, speed: values[5])
+            precondition(sound.rawValue == Int(values[6]) && warp.phase.rawValue == Int(values[7]), "Space phase/event differs from firmware")
+            let colors = (0..<16).map { warp.upper($0) } + (0..<24).map { warp.lower($0) }
+            let channels = colors.flatMap { [$0.red, $0.green, $0.blue, $0.whiteChannel] }
+            for (channel, pair) in zip(channels, values.dropFirst(8)).enumerated() {
+                precondition(abs(pair.0 - pair.1) < 0.002,
+                             "Space frame \(frame), channel \(channel): Swift \(pair.0), C++ \(pair.1)")
+            }
+        }
+
         // Manual laps ring without stopping; Auto waits, travels 2–4 passes, and repeats.
         let manual = TrolleySimulation(defaults: nil)
         manual.set(.speed, to: 100)
@@ -236,6 +318,6 @@ import Foundation
         precondition(detent.apply(4) == 0 && detent.apply(8) == 0 && detent.apply(9) == 9)
         let catalog = SimulatorTheme.displayOrder.map { ["id": String($0.rawValue), "name": $0.name] }
         try JSONSerialization.data(withJSONObject: catalog).write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
-        print("Simulator checks passed: controls, ramping, Auto, passenger fades, mute, blackout, persistence, and all three holiday animation models match firmware.")
+        print("Simulator checks passed: controls, ramping, Auto, passenger fades, mute, blackout, persistence, Space events/frames, and all three holiday animation models match firmware.")
     }
 }

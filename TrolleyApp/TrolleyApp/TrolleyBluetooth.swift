@@ -14,6 +14,7 @@ final class TrolleyBluetooth: NSObject, ObservableObject {
     @Published private(set) var status = "Starting Bluetooth…"
     @Published private(set) var themes: [TrolleyTheme] = []
     @Published private(set) var state: TrolleyState?
+    @Published private(set) var motorSettings: TrolleyMotorSettings?
     @Published private(set) var message: Message?
 
     private var central: CBCentralManager!
@@ -35,6 +36,7 @@ final class TrolleyBluetooth: NSObject, ObservableObject {
     private var pending: Pending?
     private var queue: [Command] = []
     private var refreshing = false
+    private var readbacks: Set<CBUUID> = []
     private var confirming: Command?
     private var scanning = false
     private var reconnect: DispatchWorkItem?
@@ -57,13 +59,24 @@ final class TrolleyBluetooth: NSObject, ObservableObject {
         if let command = queue.last(where: { $0.setting == setting }) { return command.value }
         if pending?.command.setting == setting { return pending!.command.value }
         if confirming?.setting == setting { return confirming!.value }
+        if setting.isMotorSetting {
+            return motorSettings?.value(for: setting) ?? TrolleyMotorSettings.defaultValue(for: setting)
+        }
         return state?.value(for: setting) ?? 0
     }
 
     func set(_ setting: TrolleyProtocol.Setting, to value: Int) {
         guard ready else { return }
-        let maximum = setting == .theme ? 255 : setting == .auto ? 1 : 100
-        let value = setting == .speed ? max(-100, min(100, value)) : max(0, min(maximum, value))
+        if setting.isMotorSetting, motorSettings == nil { return }
+        if setting == .defaultSpeed, motorSettings?.supportsDefaultSpeed != true { return }
+        let value: Int = switch setting {
+        case .speed: max(-100, min(100, value))
+        case .minMotorSpeed: max(0, min(self.value(for: .maxMotorSpeed) - 1, value))
+        case .maxMotorSpeed: min(100, max(self.value(for: .minMotorSpeed) + 1, value))
+        case .motorPWM: max(0, min(TrolleyMotorSettings.pwmFrequencies.count - 1, value))
+        case .defaultSpeed: max(5, min(50, value))
+        default: max(0, min(setting == .theme ? 255 : setting == .auto ? 1 : 100, value))
+        }
         if setting == .theme, !themes.contains(where: { Int($0.id) == value }) { return }
         if let id = message?.id { dismissMessage(id) }
         // Manual speed supersedes an unsent Auto request. Explicitly enabling
@@ -117,7 +130,7 @@ final class TrolleyBluetooth: NSObject, ObservableObject {
         showMessage(reason)
         ready = false
         disconnecting = true
-        pending = nil; queue = []; refreshing = false; confirming = nil
+        pending = nil; queue = []; refreshing = false; readbacks = []; confirming = nil
         deadline?.cancel()
         if let peripheral { central.cancelPeripheralConnection(peripheral) }
         else { clearConnection(); scheduleScan() }
@@ -127,9 +140,9 @@ final class TrolleyBluetooth: NSObject, ObservableObject {
         deadline?.cancel(); deadline = nil
         peripheral?.delegate = nil; peripheral = nil
         attributes = [:]; subscribed = []
-        pending = nil; queue = []; refreshing = false; confirming = nil
+        pending = nil; queue = []; refreshing = false; readbacks = []; confirming = nil
         disconnecting = false; scanning = false; searching = false
-        ready = false; state = nil; themes = []
+        ready = false; state = nil; motorSettings = nil; themes = []
     }
 
     private func scheduleScan() {
@@ -146,7 +159,18 @@ final class TrolleyBluetooth: NSObject, ObservableObject {
         guard ready, pending == nil, !refreshing else { return }
         guard !queue.isEmpty else { objectWillChange.send(); return }
         guard let peripheral, let characteristic = attributes[CBUUID(string: TrolleyProtocol.command)] else { return }
-        let command = queue.removeFirst()
+        // Coalescing may reorder dependent limits. Expand the range before shrinking it.
+        var next = 0
+        if let motorSettings {
+            if queue[0].setting == .minMotorSpeed, queue[0].value >= motorSettings.maximum,
+               let prerequisite = queue.firstIndex(where: { $0.setting == .maxMotorSpeed && $0.value > queue[0].value }) {
+                next = prerequisite
+            } else if queue[0].setting == .maxMotorSpeed, queue[0].value <= motorSettings.minimum,
+                      let prerequisite = queue.firstIndex(where: { $0.setting == .minMotorSpeed && $0.value < queue[0].value }) {
+                next = prerequisite
+            }
+        }
+        let command = queue.remove(at: next)
         let currentSequence = sequence
         sequence &+= 1
         pending = Pending(command: command, sequence: currentSequence)
@@ -170,13 +194,21 @@ final class TrolleyBluetooth: NSObject, ObservableObject {
         // Read after both the ATT acknowledgement and application result.
         // Notifications may arrive first and must not end confirmation early.
         refreshing = true
-        peripheral?.readValue(for: attributes[CBUUID(string: TrolleyProtocol.state)]!)
+        readbacks = [CBUUID(string: TrolleyProtocol.state)]
+        if attributes[CBUUID(string: TrolleyProtocol.motorSettings)] != nil {
+            readbacks.insert(CBUUID(string: TrolleyProtocol.motorSettings))
+        }
+        for uuid in readbacks { peripheral?.readValue(for: attributes[uuid]!) }
         armTimeout(3) { [weak self] in self?.fail("Unable to read the trolley's updated state.") }
         objectWillChange.send()
     }
 
     private func updateReady() {
-        guard !ready, !disconnecting, subscribed.count == 2, !themes.isEmpty, let state else { return }
+        let required = Set([TrolleyProtocol.result, TrolleyProtocol.state].map { CBUUID(string: $0) })
+        guard !ready, !disconnecting, required.isSubset(of: subscribed), !themes.isEmpty, let state else { return }
+        if attributes[CBUUID(string: TrolleyProtocol.motorSettings)] != nil {
+            guard motorSettings != nil, subscribed.contains(CBUUID(string: TrolleyProtocol.motorSettings)) else { return }
+        }
         guard themes.contains(where: { $0.id == state.theme }) else {
             fail("The current theme is missing from the trolley's catalog."); return
         }
@@ -242,7 +274,8 @@ extension TrolleyBluetooth: @preconcurrency CBPeripheralDelegate {
         guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == CBUUID(string: TrolleyProtocol.service) }) else {
             fail("The trolley Bluetooth service is unavailable."); return
         }
-        peripheral.discoverCharacteristics([TrolleyProtocol.command, TrolleyProtocol.result, TrolleyProtocol.state, TrolleyProtocol.catalog].map { CBUUID(string: $0) }, for: service)
+        peripheral.discoverCharacteristics([TrolleyProtocol.command, TrolleyProtocol.result, TrolleyProtocol.state,
+                                            TrolleyProtocol.catalog, TrolleyProtocol.motorSettings].map { CBUUID(string: $0) }, for: service)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
@@ -255,6 +288,13 @@ extension TrolleyBluetooth: @preconcurrency CBPeripheralDelegate {
         ]
         guard required.allSatisfy({ attributes[CBUUID(string: $0.0)]?.properties.contains($0.1) == true }) else {
             fail("Required Bluetooth controls are missing. Update the trolley firmware."); return
+        }
+        if let motor = attributes[CBUUID(string: TrolleyProtocol.motorSettings)] {
+            guard motor.properties.contains([.read, .notify]) else {
+                fail("Motor settings are unavailable. Update the trolley firmware."); return
+            }
+            peripheral.setNotifyValue(true, for: motor)
+            peripheral.readValue(for: motor)
         }
         for uuid in [TrolleyProtocol.result, TrolleyProtocol.state] {
             peripheral.setNotifyValue(true, for: attributes[CBUUID(string: uuid)]!)
@@ -288,12 +328,8 @@ extension TrolleyBluetooth: @preconcurrency CBPeripheralDelegate {
                 if !themes.isEmpty, !themes.contains(where: { $0.id == state?.theme }) {
                     throw TrolleyProtocolError.invalid("The trolley reported a theme outside its catalog.")
                 }
-                if refreshing {
-                    refreshing = false
-                    confirming = nil
-                    deadline?.cancel()
-                    sendNext()
-                }
+            case CBUUID(string: TrolleyProtocol.motorSettings):
+                motorSettings = try TrolleyMotorSettings(data: data)
             case CBUUID(string: TrolleyProtocol.catalog):
                 themes = try TrolleyTheme.decodeCatalog(data)
             case CBUUID(string: TrolleyProtocol.result):
@@ -303,6 +339,12 @@ extension TrolleyBluetooth: @preconcurrency CBPeripheralDelegate {
                     finishCommandIfPossible()
                 }
             default: return
+            }
+            if refreshing, readbacks.remove(characteristic.uuid) != nil, readbacks.isEmpty {
+                refreshing = false
+                confirming = nil
+                deadline?.cancel()
+                sendNext()
             }
             updateReady()
         } catch { fail(error.localizedDescription) }

@@ -15,6 +15,14 @@ with tempfile.TemporaryDirectory(prefix="trolley-simulator-") as temporary:
     fixture = folder / "winter-bells.txt"
     holiday_cpp = folder / "holiday-checks"
     holiday_fixture = folder / "holiday.txt"
+    space_cpp = folder / "space-checks"
+    space_fixture = folder / "space.txt"
+    subprocess.run([
+        "c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+        "-fsanitize=address,undefined", "-I", str(root / "src"),
+        str(root / "tests/space_checks.cpp"), "-o", str(space_cpp),
+    ], check=True)
+    subprocess.run([str(space_cpp), str(space_fixture)], check=True)
     subprocess.run([
         "c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
         "-fsanitize=address,undefined", "-I", str(root / "src"),
@@ -40,10 +48,11 @@ with tempfile.TemporaryDirectory(prefix="trolley-simulator-") as temporary:
         str(root / "TrolleyApp/TrolleyApp/TrolleyProtocol.swift"),
         str(root / "TrolleySim/TrolleySim/TrolleySimulation.swift"),
         str(root / "TrolleySim/TrolleySim/HolidayAnimations.swift"),
+        str(root / "TrolleySim/TrolleySim/SpaceAnimation.swift"),
         str(root / "tests/SimulatorChecks.swift"), "-o", str(executable),
     ], check=True, env=environment)
     catalog = folder / "catalog.json"
-    subprocess.run([str(executable), str(catalog), str(fixture), str(holiday_fixture)], check=True)
+    subprocess.run([str(executable), str(catalog), str(fixture), str(holiday_fixture), str(space_fixture)], check=True)
     header = (root / "src/TrolleyProtocol.h").read_text()
     enum = re.search(r'enum ThemeType[^\{]*\{([^}]+)\}', header).group(1)
     theme_ids, identifier = {}, 0
@@ -63,4 +72,5 @@ music = re.findall(r'case \.\w+: "([^"\n]+\.mp3)"', (assets / "TrolleySimulation
 for name in music:
     assert (assets / "Audio" / name).is_file(), f"Missing bundled music: {name}"
     assert f'"/{name}"' in (root / "src/main.cpp").read_text(), f"Missing firmware music: {name}"
+subprocess.run(["python3", str(root / "tools/generate_space_audio.py"), "--check"], check=True)
 print("Simulator theme catalog and bundled artwork/audio match the firmware resources.")
