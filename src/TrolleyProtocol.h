@@ -16,7 +16,8 @@ inline constexpr char catalogUUID[] = "d7b10004-6e89-4b4a-a2c4-3f9049e62410";
 
 enum ThemeType : uint8_t {
     Theme_Basic = 1, Theme_Festive, Theme_Holidays, Theme_Party,
-    Theme_Spooky, Theme_Storm, Theme_Space, Theme_Emergency, Theme_WinterBells
+    Theme_Spooky, Theme_Storm, Theme_Space, Theme_Emergency, Theme_WinterBells,
+    Theme_SugarPlum, Theme_NorthernLights
 };
 
 struct Theme { ThemeType id; const char* name; };
@@ -24,8 +25,9 @@ struct Theme { ThemeType id; const char* name; };
 inline constexpr Theme themes[] = {
     {Theme_Basic, "Basic"}, {Theme_Emergency, "Emergency"},
     {Theme_Festive, "Festive"}, {Theme_Holidays, "Holidays"},
-    {Theme_Party, "Party"}, {Theme_Space, "Space"},
-    {Theme_Spooky, "Spooky"}, {Theme_Storm, "Storm"},
+    {Theme_NorthernLights, "Northern Lights"}, {Theme_Party, "Party"},
+    {Theme_Space, "Space"}, {Theme_Spooky, "Spooky"},
+    {Theme_Storm, "Storm"}, {Theme_SugarPlum, "Sugar Plum"},
     {Theme_WinterBells, "Winter Bells"}
 };
 

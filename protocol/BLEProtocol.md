@@ -52,10 +52,12 @@ hard-coded theme list. Themes are displayed alphabetically; IDs remain stable.
 | 8 | Emergency |
 | 2 | Festive |
 | 3 | Holidays |
+| 11 | Northern Lights |
 | 4 | Party |
 | 7 | Space |
 | 5 | Spooky |
 | 6 | Storm |
+| 10 | Sugar Plum |
 | 9 | Winter Bells |
 
 ## Commands and confirmation

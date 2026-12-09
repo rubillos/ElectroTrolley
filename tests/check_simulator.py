@@ -13,6 +13,14 @@ with tempfile.TemporaryDirectory(prefix="trolley-simulator-") as temporary:
     executable = folder / "simulator-checks"
     cpp = folder / "winter-bells-checks"
     fixture = folder / "winter-bells.txt"
+    holiday_cpp = folder / "holiday-checks"
+    holiday_fixture = folder / "holiday.txt"
+    subprocess.run([
+        "c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+        "-fsanitize=address,undefined", "-I", str(root / "src"),
+        str(root / "tests/holiday_checks.cpp"), "-o", str(holiday_cpp),
+    ], check=True)
+    subprocess.run([str(holiday_cpp), str(holiday_fixture)], check=True)
     passengers = folder / "passenger-checks"
     subprocess.run([
         "c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
@@ -31,10 +39,11 @@ with tempfile.TemporaryDirectory(prefix="trolley-simulator-") as temporary:
         "swiftc", "-Xfrontend", "-disable-sandbox",
         str(root / "TrolleyApp/TrolleyApp/TrolleyProtocol.swift"),
         str(root / "TrolleySim/TrolleySim/TrolleySimulation.swift"),
+        str(root / "TrolleySim/TrolleySim/HolidayAnimations.swift"),
         str(root / "tests/SimulatorChecks.swift"), "-o", str(executable),
     ], check=True, env=environment)
     catalog = folder / "catalog.json"
-    subprocess.run([str(executable), str(catalog), str(fixture)], check=True)
+    subprocess.run([str(executable), str(catalog), str(fixture), str(holiday_fixture)], check=True)
     header = (root / "src/TrolleyProtocol.h").read_text()
     enum = re.search(r'enum ThemeType[^\{]*\{([^}]+)\}', header).group(1)
     theme_ids, identifier = {}, 0

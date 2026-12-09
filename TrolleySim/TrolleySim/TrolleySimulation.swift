@@ -3,6 +3,7 @@ import Observation
 
 enum SimulatorTheme: Int, CaseIterable, Identifiable {
     case basic = 1, festive, holidays, party, spooky, storm, space, emergency, winterBells
+    case sugarPlum, northernLights
 
     var id: Int { rawValue }
     static var displayOrder: [Self] { allCases.sorted { $0.name < $1.name } }
@@ -17,6 +18,8 @@ enum SimulatorTheme: Int, CaseIterable, Identifiable {
         case .space: "Space"
         case .emergency: "Emergency"
         case .winterBells: "Winter Bells"
+        case .sugarPlum: "Sugar Plum"
+        case .northernLights: "Northern Lights"
         }
     }
     var music: String? {
@@ -27,6 +30,8 @@ enum SimulatorTheme: Int, CaseIterable, Identifiable {
         case .storm: "heavy-rain.mp3"
         case .emergency: "siren.mp3"
         case .winterBells: "CarolBells.mp3"
+        case .sugarPlum: "sugarplum.mp3"
+        case .northernLights: "wizards.mp3"
         default: nil
         }
     }
@@ -41,6 +46,8 @@ enum SimulatorTheme: Int, CaseIterable, Identifiable {
         case .space: .red
         case .emergency: .blue
         case .winterBells: .init(0.72, 0.9, 1)
+        case .sugarPlum: .init(0.8, 0.3, 0.85)
+        case .northernLights: .init(0.1, 0.8, 0.65)
         }
     }
 }
@@ -196,6 +203,8 @@ final class TrolleySimulation {
     private var lightningPosition = 8.0
     private var lightningDirection = 1.0
     private var winterBells = WinterBellsAnimation()
+    private var sugarPlum = SugarPlumAnimation()
+    private var northernLights = NorthernLightsAnimation()
     private var sounds: [String] = []
     private var settingsSaveTime: Double?
     private let defaults: UserDefaults?
@@ -244,6 +253,8 @@ final class TrolleySimulation {
             theme = next
             themeTime = 0; effectTime = 0; effectCountdown = Double.random(in: 4...8)
             winterBells = WinterBellsAnimation()
+            sugarPlum = SugarPlumAnimation()
+            northernLights = NorthernLightsAnimation()
         case .auto:
             automatic = value != 0
             autoPhase = .stopping
@@ -322,6 +333,10 @@ final class TrolleySimulation {
         }
         if theme == .winterBells {
             winterBells.advance(by: dt, moving: moving, stoppingFade: stoppingFade, sourceEnergy: energy)
+        } else if theme == .sugarPlum {
+            sugarPlum.advance(by: dt, moving: moving, stoppingFade: stoppingFade, sourceEnergy: energy)
+        } else if theme == .northernLights {
+            northernLights.advance(by: dt, moving: moving, stoppingFade: stoppingFade, sourceEnergy: energy)
         }
         updateLights(spectrum: spectrum, energy: energy)
         if let deadline = settingsSaveTime, elapsed >= deadline { saveSettings() }
@@ -379,6 +394,10 @@ final class TrolleySimulation {
                 if effectTime > 0 && abs(x - lightningPosition) < 1.5 { color = .rgbwWhite }
             case .winterBells:
                 color = winterBells.upper(i)
+            case .sugarPlum:
+                color = sugarPlum.upper(i)
+            case .northernLights:
+                color = northernLights.upper(i)
             case .emergency:
                 let cluster = [0, 1, 4, 5].contains(i) ? -1 : [10, 11, 14, 15].contains(i) ? 1 : 0
                 color = cluster != 0 && (!moving || (cluster == -1 ? leftFlash : rightFlash)) ? .blue : .black
@@ -404,6 +423,8 @@ final class TrolleySimulation {
                 color = LampColor(0.8, 1, 0.86).scaled(flicker)
             case .storm: color = color.scaled(effectTime > 0 ? 0.3 : 1)
             case .winterBells: color = winterBells.lower(i)
+            case .sugarPlum: color = sugarPlum.lower(i)
+            case .northernLights: color = northernLights.lower(i)
             case .emergency:
                 if moving { color = (i < 12) == (emergencyStep < 10) ? .blue : .black }
             default: break

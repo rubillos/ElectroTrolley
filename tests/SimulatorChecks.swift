@@ -117,6 +117,57 @@ import Foundation
         winter.set(.theme, to: SimulatorTheme.winterBells.rawValue)
         precondition(winter.lights.upper == restingUpper)
 
+        for theme in [SimulatorTheme.sugarPlum, .northernLights] {
+            let holiday = TrolleySimulation(defaults: nil)
+            holiday.set(.theme, to: theme.rawValue)
+            precondition(holiday.theme.music == (theme == .sugarPlum ? "sugarplum.mp3" : "wizards.mp3"))
+            holiday.set(.speed, to: 60)
+            holiday.set(.volume, to: 0)
+            holiday.advance(by: 0.1, energy: 0)
+            let quiet = holiday.lights
+            holiday.advance(by: 0.1, energy: 0.8)
+            precondition(holiday.lights.upper != quiet.upper && holiday.lights.lower != quiet.lower)
+            precondition(holiday.musicGain == 0 && holiday.moving)
+            precondition(holiday.lights.front.whiteChannel > 0 && holiday.lights.rear.red > 0)
+            holiday.set(.lighting, to: 0)
+            holiday.advance(by: 0.1, energy: 1)
+            precondition((holiday.lights.upper + holiday.lights.lower + [holiday.lights.front, holiday.lights.rear])
+                .allSatisfy { $0 == .black })
+            holiday.set(.lighting, to: 50)
+            holiday.set(.volume, to: 100)
+            advance(holiday, seconds: 2)
+            holiday.set(.speed, to: 0)
+            holiday.advance(by: 0.1, energy: 0.8)
+            precondition(holiday.musicGain > 0 && holiday.musicGain < 1)
+            advance(holiday, seconds: 2)
+            precondition(!holiday.moving && holiday.musicGain == 0 && holiday.boardingRemaining > 0)
+            advance(holiday, seconds: 5)
+            if theme == .sugarPlum {
+                precondition(holiday.lights.lower.allSatisfy { $0.blue > $0.red && $0.red > $0.green })
+            } else {
+                precondition(holiday.lights.lower.allSatisfy { $0.whiteChannel > 0 && $0.blue == 0 })
+                let idleAurora = holiday.lights.upper
+                advance(holiday, seconds: 1)
+                precondition(holiday.lights.upper != idleAurora)
+            }
+        }
+
+        var sugar = SugarPlumAnimation()
+        var northern = NorthernLightsAnimation()
+        let holidayFrames = try String(contentsOfFile: CommandLine.arguments[3], encoding: .utf8)
+        for line in holidayFrames.split(separator: "\n") {
+            let values = line.split(separator: " ").map { Double($0)! }
+            precondition(values.count == 324)
+            sugar.advance(by: values[0], moving: values[1] != 0, stoppingFade: values[2], sourceEnergy: values[3])
+            northern.advance(by: values[0], moving: values[1] != 0, stoppingFade: values[2], sourceEnergy: values[3])
+            let sugarColors = (0..<16).map { sugar.upper($0) } + (0..<24).map { sugar.lower($0) }
+            let northernColors = (0..<16).map { northern.upper($0) } + (0..<24).map { northern.lower($0) }
+            let channels = (sugarColors + northernColors).flatMap { [$0.red, $0.green, $0.blue, $0.whiteChannel] }
+            for (actual, expected) in zip(channels, values.dropFirst(4)) {
+                precondition(abs(actual - expected) < 0.001, "Holiday theme differs from firmware")
+            }
+        }
+
         // Compare every RGBW pixel across source-audio attacks, crescendos,
         // deceleration, rest, and restart against the compiled firmware model.
         var animation = WinterBellsAnimation()
@@ -185,6 +236,6 @@ import Foundation
         precondition(detent.apply(4) == 0 && detent.apply(8) == 0 && detent.apply(9) == 9)
         let catalog = SimulatorTheme.displayOrder.map { ["id": String($0.rawValue), "name": $0.name] }
         try JSONSerialization.data(withJSONObject: catalog).write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
-        print("Simulator checks passed: controls, ramping, Auto, passenger fades, mute, blackout, persistence, and Winter Bells firmware parity.")
+        print("Simulator checks passed: controls, ramping, Auto, passenger fades, mute, blackout, persistence, and all three holiday animation models match firmware.")
     }
 }

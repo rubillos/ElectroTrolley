@@ -10,9 +10,11 @@ struct ProtocolChecks {
     static func main() throws {
         let directory = URL(fileURLWithPath: CommandLine.arguments[1])
         let catalog = try TrolleyTheme.decodeCatalog(Data(contentsOf: directory.appendingPathComponent("catalog.bin")))
-        precondition(catalog.count == 9 && catalog[0].name == "Basic")
+        precondition(catalog.count == 11 && catalog[0].name == "Basic")
         precondition(catalog[1].id == 8 && catalog[1].name == "Emergency")
-        precondition(catalog[8].id == 9 && catalog[8].name == "Winter Bells")
+        precondition(catalog.last?.id == 9 && catalog.last?.name == "Winter Bells")
+        precondition(catalog.first { $0.id == 10 }?.name == "Sugar Plum")
+        precondition(catalog.first { $0.id == 11 }?.name == "Northern Lights")
         precondition(catalog.map(\.name) == catalog.map(\.name).sorted())
         let stateData = try Data(contentsOf: directory.appendingPathComponent("state.bin"))
         let state = try TrolleyState(data: stateData)

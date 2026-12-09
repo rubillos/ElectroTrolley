@@ -15,6 +15,7 @@ using namespace TrolleyProtocol;
 #include "AudioOutputMixerWithStop.h"
 #include "AudioOutputFFT.h"
 #include "WinterBells.h"
+#include "HolidayAnimations.h"
 #include "PassengerAnimation.h"
 
 //--------------------------------------------
@@ -138,6 +139,8 @@ enum AudioFileEnum {
 	audioFileThunder,
 	audioFileRain,
 	audioFileCarolBells,
+	audioFileSugarPlum,
+	audioFileWizards,
 
 	audioFileCount
 };
@@ -160,6 +163,8 @@ AudioFileRec audioFilesList[audioFileCount] = {
 	{ "/thunder.wav", soundChannelSFX2 },
 	{ "/heavy-rain.mp3", soundChannelMusic },
 	{ "/CarolBells.mp3", soundChannelMusic },
+	{ "/sugarplum.mp3", soundChannelMusic },
+	{ "/wizards.mp3", soundChannelMusic },
 };
 
 constexpr uint32_t mixerSampleCount = 64;
@@ -242,7 +247,9 @@ ThemeType lightingTheme = Theme_Basic;
 uint32_t lastThemeChangeTime = 0;
 int32_t themeIndex = -1;
 WinterBells::Animation winterBells;
-uint32_t winterBellsLastFrame = 0;
+HolidayAnimations::SugarPlum sugarPlum;
+HolidayAnimations::NorthernLights northernLights;
+uint32_t musicThemeLastFrame = 0;
 
 void setTheme(ThemeType theme) {
 	if (theme != lightingTheme) {
@@ -251,7 +258,9 @@ void setTheme(ThemeType theme) {
 		themeIndex = -1;
 		stopSound(soundChannelMusic);
 		winterBells.reset();
-		winterBellsLastFrame = millis();
+		sugarPlum.reset();
+		northernLights.reset();
+		musicThemeLastFrame = millis();
 		SerPrintf("Theme selected: %d\n", lightingTheme);
 	}
 }
@@ -767,7 +776,7 @@ float stormDim = 0.0f;
 
 constexpr float rainbowSpeedFactor = 11.0f;
 
-TrolleyPixel winterBellsPixel(WinterBells::Color color) {
+TrolleyPixel musicThemePixel(WinterBells::Color color) {
 	return RGBWPixel(lroundf(color.r * 255), lroundf(color.g * 255),
 	                 lroundf(color.b * 255), lroundf(color.w * 255));
 }
@@ -795,10 +804,12 @@ void updateUpperPixelAnimation() {
 			drawSpeed = false;
 			break;
 		}
-		case Theme_WinterBells: {
+		case Theme_WinterBells:
+		case Theme_SugarPlum:
+		case Theme_NorthernLights: {
 			const uint32_t now = millis();
-			const float delta = float(now - winterBellsLastFrame) / 1000;
-			winterBellsLastFrame = now;
+			const float delta = float(now - musicThemeLastFrame) / 1000;
+			musicThemeLastFrame = now;
 			float energy = 0;
 			if (audioFFT != NULL && soundIsPlaying(soundChannelMusic)) {
 				audioFFT->fftReady();
@@ -806,9 +817,13 @@ void updateUpperPixelAnimation() {
 			}
 			const float fade = targetSpeed == 0 && lastTargetSpeed != 0
 				? min(1.0f, abs(currentSpeed / lastTargetSpeed)) : 1.0f;
-			winterBells.advance(delta, currentSpeed != 0, fade, energy);
+			if (lightingTheme == Theme_WinterBells) winterBells.advance(delta, currentSpeed != 0, fade, energy);
+			else if (lightingTheme == Theme_SugarPlum) sugarPlum.advance(delta, currentSpeed != 0, fade, energy);
+			else northernLights.advance(delta, currentSpeed != 0, fade, energy);
 			for (unsigned i = 0; i < topStripPixelCount; ++i) {
-				setPixel(winterBellsPixel(winterBells.upper(i)), topStripStartIndex + i);
+				const auto color = lightingTheme == Theme_WinterBells ? winterBells.upper(i)
+					: lightingTheme == Theme_SugarPlum ? sugarPlum.upper(i) : northernLights.upper(i);
+				setPixel(musicThemePixel(color), topStripStartIndex + i);
 			}
 			drawSpeed = false;
 			break;
@@ -999,9 +1014,13 @@ constexpr size_t flickerColorCount = sizeof(flickerColors) / sizeof(*flickerColo
 
 void updateLowerPixelAnimation() {
 	switch (lightingTheme) {
-		case Theme_WinterBells: {
+		case Theme_WinterBells:
+		case Theme_SugarPlum:
+		case Theme_NorthernLights: {
 			for (unsigned i = 0; i < bottomStripPixelCount; ++i) {
-				setLowerPixels(winterBellsPixel(winterBells.lower(i)), i, 1);
+				const auto color = lightingTheme == Theme_WinterBells ? winterBells.lower(i)
+					: lightingTheme == Theme_SugarPlum ? sugarPlum.lower(i) : northernLights.lower(i);
+				setLowerPixels(musicThemePixel(color), i, 1);
 			}
 			break;
 		}
@@ -1167,6 +1186,14 @@ void updateMotorSpeed() {
 					case Theme_WinterBells:
 						audioFFT->setEnabled(true);
 						playSound(audioFileCarolBells);
+						break;
+					case Theme_SugarPlum:
+						audioFFT->setEnabled(true);
+						playSound(audioFileSugarPlum);
+						break;
+					case Theme_NorthernLights:
+						audioFFT->setEnabled(true);
+						playSound(audioFileWizards);
 						break;
 					case Theme_Storm:
 						playSound(audioFileRain, musicVolume);

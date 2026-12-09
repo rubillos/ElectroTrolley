@@ -41,8 +41,9 @@ int main(int argc, char** argv) {
     state.speed = -50;
     assert((state.bytes() == std::array<uint8_t, 6>{1, 4, 0, 206, 50, 100}));
     const auto entries = catalog();
-    assert(entries.size() <= 512 && entries[0] == 1 && entries[1] == 9);
+    assert(entries.size() <= 512 && entries[0] == 1 && entries[1] == 11);
     assert(Theme_Emergency == 8 && Theme_WinterBells == 9 && validTheme(9));
+    assert(Theme_SugarPlum == 10 && Theme_NorthernLights == 11 && validTheme(10) && validTheme(11));
     std::ofstream(std::string(argv[1]) + "/catalog.bin", std::ios::binary)
         .write(reinterpret_cast<const char*>(entries.data()), entries.size());
     const auto encodedState = state.bytes();
