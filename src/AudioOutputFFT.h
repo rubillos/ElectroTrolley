@@ -28,6 +28,8 @@ public:
     float* fftResults();
     bool* beatResults();
     bool fftReady();
+    // Normalized RMS from source PCM, before channel/master volume.
+    float sourceEnergy() const { return energy; }
     void setEnabled(bool enable) { enabled = enable; }
     uint32_t getFFTCount();
     float getDeltaThreshold() { return deltaThreshold; }
@@ -40,6 +42,7 @@ protected:
 
     bool enabled;
     bool outputReady;
+    float energy = 0;
     AudioOutput *sink;
     ArduinoFFT<float> *fft = NULL;
 

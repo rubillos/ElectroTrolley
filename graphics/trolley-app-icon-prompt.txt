@@ -1,0 +1,12 @@
+Tool: built-in image_gen
+Reference: graphics/trolley.png
+Asset: TrolleyApp/TrolleyApp/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
+Use case: compositing
+Asset type: iOS app icon, square 1024 x 1024, fully opaque PNG.
+Primary request: Create a polished ElectroTrolley app icon using the supplied trolley.png as the photographic subject.
+Input image 1: exact trolley reference and compositing source. Preserve the recognizable long side-view trolley, its red and cream body, dark gray roof, windows and passengers, wheels, and overhead trolley pole. Keep the source's proportions and details; do not invent a different vehicle.
+Scene/backdrop: a clean, pale warm ivory background drawn from the cream of the trolley, with a very subtle soft tonal gradient and restrained ground shadow. Remove the source's surrounding transparency and extraneous long rail ends.
+Composition/framing: center the entire trolley silhouette in a balanced square icon. Trolley body should be large and easy to recognize at small sizes, filling about 88 percent of the canvas width. Keep a safe margin around the trolley pole and all ends so iOS corner masking cannot clip the subject. The image fills the full square canvas.
+Style/medium: crisp clean photographic cutout with tasteful app-icon polish, faithful to the supplied model trolley.
+Constraints: no added words or logos, no border, no rounded corners baked in, no surrounding device or icon mockup, no transparency. Preserve the red/cream color scheme and side-view orientation.

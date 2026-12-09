@@ -19,6 +19,7 @@ void AudioOutputFFT::reset() {
 	readIndex = 0;
 	writeIndex = fftOverlapCount;
 	outputReady = false;
+	energy = 0;
 	for (auto i = 0; i < fftOverlapCount; i++) {
 		samples[i] = 0.0f;
 	}
@@ -78,10 +79,14 @@ bool AudioOutputFFT::ConsumeSample(int16_t sample[2]) {
 		bufferCount++;
 		if (bufferCount >= fftSampleCount) {
 			if (fft && enabled) {
+				float sumSquares = 0;
 				for (auto i = 0; i < fftBufferSize; i++) {
 					vReal[i] = (float)samples[(readIndex + i) % fftBufferSize];
 					vImag[i] = 0.0f;
+					sumSquares += vReal[i] * vReal[i];
 				}
+				const float rms = min(1.0f, sqrtf(sumSquares / fftBufferSize) / 32768.0f * 5.0f);
+				energy = outputReady ? max(energy, rms) : rms;
 				readIndex = (readIndex + fftSampleCount) % fftBufferSize;
 				
 				fft->windowing(FFT_WIN_TYP_HAMMING, FFT_FORWARD, true);

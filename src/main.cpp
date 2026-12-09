@@ -1,9 +1,10 @@
 #include <Arduino.h>
 
-#include "HomeSpan.h" 
-#include "Wire.h"
+#include <Adafruit_NeoPixel.h>
+#include <Preferences.h>
+#include "TrolleyBLE.h"
 
-#include <WiFi.h>
+using namespace TrolleyProtocol;
 
 #include "SPIFFS.h"
 
@@ -13,6 +14,8 @@
 #include "AudioOutputI2S.h"
 #include "AudioOutputMixerWithStop.h"
 #include "AudioOutputFFT.h"
+#include "WinterBells.h"
+#include "PassengerAnimation.h"
 
 //--------------------------------------------
 
@@ -33,55 +36,22 @@
 // 
 // ElectroTrolley
 // 
-// Homekit Accessory for controlling an ESP32 based trolley with motor, lights, and sound.
+// BLE-controlled ESP32 trolley with motor, RGBW lights, and mixed audio.
+// The iOS app reads the theme catalog and current state from the trolley.
+// Manual signed speed (-100...100) overrides automatic trips.
+// See protocol/BLEProtocol.md and AGENTS.md for controls and theme behavior.
 //
-// Track is a loop with a magnet placed at the single house on the track.
-//
-// Available controls:
-//
-// - Motor max speed (0-100%)
-//
-// - Motor on/off
-// - Motor speed
-// - Motor direction
-//   - Front and rear direction indicators are white when traveling in that direction, red when not traveling in that direction.
-//   - bell_2 plays when motion starts in either direction, bell_1 plays when stopping begins.
-//
-// - Sound on/off
-// - Sound volume
-//
-// - Lighting
-//   - On/off
-//   - Brightness
-//
-// - Upper light strip (16 pixels)
-//   - While the trolley is moving the upper lights are green with a red pixel cycling from front to back in the direction of travel.
-//   - When the trolley is stopped these lights are soft blue.
-//
-// - Lower light strip (24 pixels)
-//   - These lights are white
-//   - When the trolley stops, some of these lights are turned off, moving towards and away from the ends to simulate moving people boarding and leaving the trolley.
-//
-// - Automatic mode on/off
-//   - Trolley waits for stop and passengers finished
-//   - Trolley starts moving forward after a random delay of 1-4 seconds.
-//   - Start direction is random (forward or reverse).
-//   - Trolley circles the track a random number of loops (2-4) before stopping.
-//
-//--------------------------------------------
-
-constexpr const char* versionString = "v0.1";
-
-constexpr const char* accessoryName = "Trolley";
-
-constexpr const char* displayName = "ElectroTrolley";
-constexpr const char* modelName = "ElectroTrolley-ESP32";
-
 //--------------------------------------------
 
 bool autoMode = false;
 
-bool wifiConnected = false;
+uint8_t lightingPercent = 50;
+uint8_t volumePercent = 100;
+Preferences controlPreferences;
+bool preferencesReady = false;
+bool settingsDirty = false;
+uint32_t lastSettingChange = 0;
+bool bluetoothReady = false;
 
 //--------------------------------------------
 
@@ -111,19 +81,19 @@ constexpr uint8_t pin98357_DIN = A0;
 
 //--------------------------------------------
 
-constexpr float homeKitFullScale = 100.0;
+constexpr float controlFullScale = 100.0;
 
 //--------------------------------------------
 
 constexpr uint16_t motorUpdateRate = 30;
 constexpr uint32_t motorUpdatePeriodMS = 1000 / motorUpdateRate;
 constexpr float motorAccelerationTime = 2.0; // Time in seconds to go from 0 to full speed
-constexpr float motorAcceleration = homeKitFullScale / (motorAccelerationTime * motorUpdateRate); // Speed change per loop iteration
+constexpr float motorAcceleration = controlFullScale / (motorAccelerationTime * motorUpdateRate); // Speed change per loop iteration
 
 constexpr uint16_t motorPWMFrequency = 500;
 
-LedPin motorForward(pinDRV8871ForwardPWM, 0, motorPWMFrequency);
-LedPin motorReverse(pinDRV8871ReversePWM, 0, motorPWMFrequency);
+constexpr uint8_t motorPWMResolution = 10;
+constexpr uint16_t motorPWMFullScale = (1 << motorPWMResolution) - 1;
 
 constexpr float minMotorSpeed = 30.0f;
 constexpr float maxMotorSpeed = 75.0f;
@@ -167,6 +137,7 @@ enum AudioFileEnum {
 	audioFileSweep,
 	audioFileThunder,
 	audioFileRain,
+	audioFileCarolBells,
 
 	audioFileCount
 };
@@ -188,6 +159,7 @@ AudioFileRec audioFilesList[audioFileCount] = {
 	{ "/log-sweep.mp3", soundChannelMusic },
 	{ "/thunder.wav", soundChannelSFX2 },
 	{ "/heavy-rain.mp3", soundChannelMusic },
+	{ "/CarolBells.mp3", soundChannelMusic },
 };
 
 constexpr uint32_t mixerSampleCount = 64;
@@ -265,34 +237,40 @@ void updateAudio() {
 
 //--------------------------------------------
 
-enum ThemeType {
-	Theme_Basic = 1,
-	Theme_Festive,
-	Theme_Holidays,
-	Theme_Party,
-	Theme_Spooky,
-	Theme_Storm,
-	Theme_Space,
-	Theme_Emergency,
-};
+ThemeType lightingTheme = Theme_Basic;
 
-uint16_t lightingTheme = Theme_Basic;
+uint32_t lastThemeChangeTime = 0;
+int32_t themeIndex = -1;
+WinterBells::Animation winterBells;
+uint32_t winterBellsLastFrame = 0;
 
-//--------------------------------------------
-
-constexpr uint16_t stripUpdateRate = 30;
-constexpr uint32_t stripUpdatePeriodMS = 1000 / stripUpdateRate;
-
-constexpr uint16_t stormUpdateRate = 100;
-constexpr uint32_t stormUpdatePeriodMS = 1000 / stormUpdateRate;
-
-//--------------------------------------------
-
-uint32_t stripUpdatePeriod() {
-	if (lightingTheme == Theme_Storm) {
-		return stormUpdatePeriodMS;
+void setTheme(ThemeType theme) {
+	if (theme != lightingTheme) {
+		lightingTheme = theme;
+		lastThemeChangeTime = millis();
+		themeIndex = -1;
+		stopSound(soundChannelMusic);
+		winterBells.reset();
+		winterBellsLastFrame = millis();
+		SerPrintf("Theme selected: %d\n", lightingTheme);
 	}
-	return stripUpdatePeriodMS;
+}
+
+constexpr uint16_t baseUpdateRate = 30;
+constexpr uint16_t fastUpdateRate = 100;
+
+uint32_t stripUpdateRate() {
+	switch (lightingTheme) {
+		case Theme_Storm:
+		case Theme_Space:
+			return fastUpdateRate;
+		default:
+			return baseUpdateRate;
+	}
+}
+
+uint32_t stripUpdatePeriodMS() {
+	return 1000 / stripUpdateRate();
 }
 
 //--------------------------------------------
@@ -314,7 +292,6 @@ constexpr uint16_t numPixelChannels = 4;
 
 TrolleyPixel RGBWPixel(uint8_t r, uint8_t g, uint8_t b, uint8_t w=0, bool direct=false) {
 	TrolleyPixel pixel;
-
 	pixel.r = r;
 	pixel.g = g;
 	pixel.b = b;
@@ -325,10 +302,20 @@ TrolleyPixel RGBWPixel(uint8_t r, uint8_t g, uint8_t b, uint8_t w=0, bool direct
 
 // hue: 0-360, saturation: 0-1, value: 0-1
 TrolleyPixel HSVPixel(float h, float s, float v, uint8_t w=0, bool direct=false) {
-	float r, g, b;
-	LedPin::HSVtoRGB(h, s, v, &r, &g, &b);
-
-	return RGBWPixel((uint8_t)(r * 255), (uint8_t)(g * 255), (uint8_t)(b * 255), w, direct);
+	const float hue = fmodf(fmodf(h, 360.0f) + 360.0f, 360.0f) / 60.0f;
+	const float chroma = v * s;
+	const float secondary = chroma * (1.0f - fabsf(fmodf(hue, 2.0f) - 1.0f));
+	const float offset = v - chroma;
+	float red = 0, green = 0, blue = 0;
+	switch (int(hue)) {
+		case 0: red = chroma; green = secondary; break;
+		case 1: red = secondary; green = chroma; break;
+		case 2: green = chroma; blue = secondary; break;
+		case 3: green = secondary; blue = chroma; break;
+		case 4: red = secondary; blue = chroma; break;
+		default: red = chroma; blue = secondary; break;
+	}
+	return RGBWPixel(uint8_t((red + offset) * 255), uint8_t((green + offset) * 255), uint8_t((blue + offset) * 255), w, direct);
 }
 
 TrolleyPixel colorBlack = RGBWPixel(0, 0, 0);
@@ -351,21 +338,21 @@ TrolleyPixel colorRedBright = RGBWPixel(255, 0, 0, 0, true);
 TrolleyPixel colorGreenBright = RGBWPixel(0, 255, 0, 0, true);
 TrolleyPixel colorBlueBright = RGBWPixel(0, 0, 255, 0, true);
 
-TrolleyPixel sparkleColor = RGBWPixel(0, 0, 0, 255, true);
+TrolleyPixel colorSparkle = RGBWPixel(0, 0, 0, 255, true);
+TrolleyPixel colorSparklePlus = RGBWPixel(255, 255, 255, 255, true);
 
 TrolleyPixel colorInterior = colorWhiteW;
 
 TrolleyPixel colorForward = colorWhiteW;;
 TrolleyPixel colorStopped = colorRed;
 
-constexpr float gammaLED = 2.4f;
-
-uint8_t ledBrightness = 0x10;
+constexpr uint8_t ledBrightness = 50;
 uint8_t gammaTable[256];
 TrolleyPixel trolleyPixels[pixelStripCount];
 
-Pixel lightStrip(pinPixelStripRGBW, "GRBW");
-Pixel::Color lightStripPixels[pixelStripCount];
+Adafruit_NeoPixel lightStrip(pixelStripCount, pinPixelStripRGBW, NEO_GRBW + NEO_KHZ800);
+
+constexpr float gammaLED = 2.4f;
 
 void buildGammaTable() {
 	for (auto i=0; i<256; i++) {
@@ -373,32 +360,46 @@ void buildGammaTable() {
 	}
 }
 
-void setLEDBrightness(uint8_t brightness) {
-	if (ledBrightness != brightness) {
-		ledBrightness = brightness;
-		buildGammaTable();
-	}
+TrolleyPixel correctedPixel(TrolleyPixel pixel) {
+	return pixel.direct ? pixel : RGBWPixel(gammaTable[pixel.r], gammaTable[pixel.g], gammaTable[pixel.b], gammaTable[pixel.w], true);
 }
 
-TrolleyPixel correctedPixel(TrolleyPixel pixel) {
-	if (pixel.direct) {
-		return pixel;
+uint8_t clamp8(float value, float min, float max);
+
+TrolleyPixel mixColors(TrolleyPixel color1, TrolleyPixel color2, float fraction) {
+	if (color1.direct != color2.direct) {
+		if (!color1.direct) {
+			color1 = correctedPixel(color1);
+		}
+		if (!color2.direct) {
+			color2 = correctedPixel(color2);
+		}
 	}
-	else {
-		return RGBWPixel(gammaTable[pixel.r], gammaTable[pixel.g], gammaTable[pixel.b], gammaTable[pixel.w], true);
+
+	TrolleyPixel mixedColor;
+	uint8_t mul2 = clamp8(fraction * 256.0f, 0.0f, 255.0f);
+	uint8_t mul1 = 255 - mul2;
+
+	for (auto i=0; i<numPixelChannels; i++) {
+		mixedColor.col[i] = (uint8_t)((color1.col[i] * mul1 + color2.col[i] * mul2) / 255);
 	}
+
+	mixedColor.direct = color1.direct && color2.direct;
+
+	return mixedColor;
 }
 
 void updateStrip() {
-	for (auto i=0; i<pixelStripCount; i++) {
-		if (trolleyPixels[i].direct) {
-			lightStripPixels[i] = lightStrip.RGB(trolleyPixels[i].r, trolleyPixels[i].g, trolleyPixels[i].b, trolleyPixels[i].w);
-		}
-		else {
-			lightStripPixels[i] = lightStrip.RGB(gammaTable[trolleyPixels[i].r], gammaTable[trolleyPixels[i].g], gammaTable[trolleyPixels[i].b], gammaTable[trolleyPixels[i].w]);
-		}
+	for (auto index=0; index<pixelStripCount; index++) {
+		const auto& pixel = trolleyPixels[index];
+		// Direct effects retain their existing intensity at 100%, but now obey
+		// the global slider as well, including a true blackout at zero.
+		const auto channel = [&](uint8_t value) -> uint8_t {
+			return uint8_t(uint16_t(pixel.direct ? value : gammaTable[value]) * lightingPercent / 100);
+		};
+		lightStrip.setPixelColor(index, channel(pixel.r), channel(pixel.g), channel(pixel.b), channel(pixel.w));
 	}
-	lightStrip.set(lightStripPixels, pixelStripCount);
+	lightStrip.show();
 }
 
 void clearStrip() {
@@ -408,10 +409,7 @@ void clearStrip() {
 }
 
 TrolleyPixel* getPixel(uint16_t index) {
-	if (index < pixelStripCount) {
-		return &trolleyPixels[index];
-	}
-	return NULL;
+	return &trolleyPixels[index < pixelStripCount ? index : pixelStripCount - 1];
 }
 
 TrolleyPixel* getUpperPixel(uint16_t index) {
@@ -448,29 +446,6 @@ uint8_t clamp8(float value, float min, float max) {
 	else {
 		return (uint8_t)value;
 	}
-}
-
-TrolleyPixel mixColors(TrolleyPixel color1, TrolleyPixel color2, float fraction) {
-	if (color1.direct != color2.direct) {
-		if (!color1.direct) {
-			color1 = correctedPixel(color1);
-		}
-		if (!color2.direct) {
-			color2 = correctedPixel(color2);
-		}
-	}
-
-	TrolleyPixel mixedColor;
-	uint8_t mul2 = clamp8(fraction * 256.0f, 0.0f, 255.0f);
-	uint8_t mul1 = 255 - mul2;
-
-	for (auto i=0; i<numPixelChannels; i++) {
-		mixedColor.col[i] = (uint8_t)((color1.col[i] * mul1 + color2.col[i] * mul2) / 255);
-	}
-
-	mixedColor.direct = color1.direct && color2.direct;
-
-	return mixedColor;
 }
 
 void setPixel(TrolleyPixel color, int16_t index) {
@@ -513,7 +488,7 @@ void setPixelWithOpacity(TrolleyPixel color, int16_t index, float opacity, int16
 	}
 }
 
-void setDot(TrolleyPixel color, float center, float width, int16_t minIndex, int16_t maxIndex) {
+void setDot(TrolleyPixel color, float center, float width, int16_t minIndex, int16_t maxIndex, float opacity = 1.0f) {
 	float left = center - width * 0.5f;
 	float right = center + width * 0.5f;
 	int16_t leftIndex = (int16_t)floor(left);
@@ -522,16 +497,16 @@ void setDot(TrolleyPixel color, float center, float width, int16_t minIndex, int
 	float rightFraction = right - rightIndex;
 
 	if (leftIndex == rightIndex) {
-		setPixelWithOpacity(color, leftIndex, rightFraction - leftFraction, minIndex, maxIndex);
+		setPixelWithOpacity(color, leftIndex, (rightFraction - leftFraction) * opacity, minIndex, maxIndex);
 	}
 	else {
-		setPixelWithOpacity(color, leftIndex, 1.0f - leftFraction, minIndex, maxIndex);
+		setPixelWithOpacity(color, leftIndex, (1.0f - leftFraction) * opacity, minIndex, maxIndex);
 
 		for (auto i=leftIndex+1; i<rightIndex; i++) {
-			setPixel(color, i, minIndex, maxIndex);
+			setPixelWithOpacity(color, i, opacity, minIndex, maxIndex);
 		}
 
-		setPixelWithOpacity(color, rightIndex, rightFraction, minIndex, maxIndex);
+		setPixelWithOpacity(color, rightIndex, rightFraction * opacity, minIndex, maxIndex);
 	}
 }
 
@@ -539,35 +514,23 @@ void setUpperDot(TrolleyPixel color, float center, float width) {
 	setDot(color, topStripStartIndex + center, width, topStripStartIndex, topStripStartIndex + topStripPixelCount);
 }
 
-void setLowerDot(TrolleyPixel color, float center, float width) {
-	setDot(color, bottomStripStartIndex + bottomStripPixelCount - center, width, bottomStripStartIndex, bottomStripStartIndex + bottomStripPixelCount);
+void setLowerDot(TrolleyPixel color, float center, float width, float opacity = 1.0f) {
+	setDot(color, bottomStripStartIndex + bottomStripPixelCount - center, width, bottomStripStartIndex, bottomStripStartIndex + bottomStripPixelCount, opacity);
 }
 
 //--------------------------------------------
 
 void updateDirectionPixels(bool forward = currentSpeed > 0, bool reverse = currentSpeed < 0) {
 	TrolleyPixel frontColor, rearColor;
-	if (wifiConnected) {
+	if (bluetoothReady) {
 		switch (lightingTheme) {
-			case Theme_Basic:
-			case Theme_Festive:
-			case Theme_Holidays:
-			case Theme_Spooky:
-			default: {
-				frontColor = forward ? colorForward : colorStopped;
-				rearColor = reverse ? colorForward : colorStopped;
-				break;
-			}
 			case Theme_Emergency: {
 				uint32_t time = millis();
-				if (forward || reverse) {
-					bool blink = (time / 125) % 2 == 0;
-					frontColor = blink ? (forward ? colorForward : colorStopped) : colorBlack;
-					rearColor = reverse ?  colorForward : colorStopped;
-				}
-				else {				
-					frontColor = colorStopped;
-					rearColor = colorStopped;
+				frontColor = forward ? colorForward : colorStopped;
+				rearColor = reverse ? colorForward : colorStopped;
+				if ((forward || reverse) && ((time / 125) % 2 == 0)) {
+					frontColor = colorBlack;
+					rearColor = colorBlack;
 				}
 				break;
 			}
@@ -577,6 +540,11 @@ void updateDirectionPixels(bool forward = currentSpeed > 0, bool reverse = curre
 				TrolleyPixel color = HSVPixel(dirHue, 1.0f, 1.0f, 0, true);
 				frontColor = forward ? color : colorStopped;
 				rearColor = reverse ? color : colorStopped;
+				break;
+			}
+			default: {
+				frontColor = forward ? colorForward : colorStopped;
+				rearColor = reverse ? colorForward : colorStopped;
 				break;
 			}
 		}
@@ -590,21 +558,12 @@ void updateDirectionPixels(bool forward = currentSpeed > 0, bool reverse = curre
 
 //--------------------------------------------
 
-void setTheme(uint16_t theme) {
-	if (theme != lightingTheme) {
-		lightingTheme = theme;
-		stopSound(soundChannelMusic);
-		SerPrintf("Theme selected: %d\n", lightingTheme);
-	}
-}
-
-//--------------------------------------------
-
 struct PassengerRec {
 	float position;
 	float initialPosition;
 	float targetPosition;
 	float speed;
+	uint32_t startedAt;
 	bool moving;
 };
 
@@ -628,6 +587,7 @@ void initializePassengers() {
 		passengers[i].initialPosition = passengers[i].position;
 		passengers[i].speed = randomInRange(0.05f, 0.10f) * (passengers[i].targetPosition > passengers[i].initialPosition ? 1.0f : -1.0f);
 		passengers[i].moving = true;
+		passengers[i].startedAt = millis();
 	}
 }
 
@@ -654,14 +614,13 @@ bool passengersMoving() {
 }
 
 void drawPassengers() {
+	const uint32_t now = millis();
 	for (auto i=0; i<passengerCount; i++) {
 		if (passengers[i].moving) {
-			float initialDistance = abs(passengers[i].initialPosition - passengers[i].position);
-			float targetDistance = abs(passengers[i].targetPosition - passengers[i].position);
-			float minDistance = min(initialDistance, targetDistance);
-			float width = min(minDistance * 2.0f, 2.0f);
-
-			setLowerDot(colorBlack, passengers[i].position, width);
+			const float elapsed = float(now - passengers[i].startedAt) / 1000.0f;
+			const float remaining = abs(passengers[i].targetPosition - passengers[i].position)
+				/ (abs(passengers[i].speed) * stripUpdateRate());
+			setLowerDot(colorBlack, passengers[i].position, 2.0f, PassengerAnimation::opacity(elapsed, remaining));
 		}
 	}
 }
@@ -802,12 +761,16 @@ EmergencyLightRec emergencyLights[] = {
 
 constexpr size_t emergencyLightCount = sizeof(emergencyLights) / sizeof(*emergencyLights);
 
-int16_t emergencyLightIndex = -1;
 int16_t emergencyLightDelay = 0;
 
 float stormDim = 0.0f;
 
 constexpr float rainbowSpeedFactor = 11.0f;
+
+TrolleyPixel winterBellsPixel(WinterBells::Color color) {
+	return RGBWPixel(lroundf(color.r * 255), lroundf(color.g * 255),
+	                 lroundf(color.b * 255), lroundf(color.w * 255));
+}
 
 void updateUpperPixelAnimation() {
 	static float pixelIndex = 0;
@@ -819,6 +782,7 @@ void updateUpperPixelAnimation() {
 	bool alwaysDrawSpeed = false;
 
 	switch (lightingTheme) {
+		default:
 		case Theme_Basic: {
 			setUpperPixels(colorCyan);
 			break;
@@ -828,6 +792,24 @@ void updateUpperPixelAnimation() {
 			rainbowHue += ((currentSpeed==0) ? 10 : -currentSpeed) / maxMotorSpeed * rainbowSpeedFactor;
 			rainbowHue = wrapToRange(rainbowHue, 0.0f, 360.0f);
 			drawRainbow(rainbowHue, topStripStartIndex, topStripStartIndex + topStripPixelCount);
+			drawSpeed = false;
+			break;
+		}
+		case Theme_WinterBells: {
+			const uint32_t now = millis();
+			const float delta = float(now - winterBellsLastFrame) / 1000;
+			winterBellsLastFrame = now;
+			float energy = 0;
+			if (audioFFT != NULL && soundIsPlaying(soundChannelMusic)) {
+				audioFFT->fftReady();
+				energy = audioFFT->sourceEnergy();
+			}
+			const float fade = targetSpeed == 0 && lastTargetSpeed != 0
+				? min(1.0f, abs(currentSpeed / lastTargetSpeed)) : 1.0f;
+			winterBells.advance(delta, currentSpeed != 0, fade, energy);
+			for (unsigned i = 0; i < topStripPixelCount; ++i) {
+				setPixel(winterBellsPixel(winterBells.upper(i)), topStripStartIndex + i);
+			}
 			drawSpeed = false;
 			break;
 		}
@@ -876,7 +858,7 @@ void updateUpperPixelAnimation() {
 			}
 			else {
 				if (lightningPosition < 0.0f || lightningPosition > topStripPixelCount) {
-					lightningStartDelay = random(5, 10) * stormUpdateRate;
+					lightningStartDelay = random(5, 10) * stripUpdateRate();
 					stormDim = randomInRange(0.4f, 0.8f);
 				}
 				else {
@@ -884,7 +866,7 @@ void updateUpperPixelAnimation() {
 					lightningPosition += lightningDirection * randomInRange(-0.3f, 0.45f);
 				}
 			}
-			if (lightningStartDelay == stormUpdateRate / 4) {
+			if (lightningStartDelay == stripUpdateRate() / 4) {
 				playSound(audioFileThunder);
 			}
 			break;
@@ -908,23 +890,21 @@ void updateUpperPixelAnimation() {
 		case Theme_Emergency: {
 			bool leftOn = true;
 			bool rightOn = true;
-
-			if (--emergencyLightDelay <= 0) {
-				emergencyLightIndex++;
-				if (emergencyLightIndex >= emergencyLightCount) {
-					emergencyLightIndex = 0;
+			if (themeIndex < 0 || --emergencyLightDelay <= 0) {
+				themeIndex++;
+				if (themeIndex >= emergencyLightCount) {
+					themeIndex = 0;
 				}
-				emergencyLightDelay = emergencyLights[emergencyLightIndex].delay;
+				emergencyLightDelay = emergencyLights[themeIndex].delay;
 			}
 			if (currentSpeed != 0) {
-				leftOn = (emergencyLights[emergencyLightIndex].position == E_Left);
-				rightOn = (emergencyLights[emergencyLightIndex].position == E_Right);
+				leftOn = (emergencyLights[themeIndex].position == E_Left);
+				rightOn = (emergencyLights[themeIndex].position == E_Right);
 			}
 			else {
-				emergencyLightIndex = -1;
+				themeIndex = -1;
 				emergencyLightDelay = 0;
 			}
-
 			setUpperPixels(colorBlack);
 			if (leftOn) {
 				setUpperPixels(emergencyLightColor, 0, 2);
@@ -934,8 +914,29 @@ void updateUpperPixelAnimation() {
 				setUpperPixels(emergencyLightColor, topStripPixelCount - 2, 2);
 				setUpperPixels(emergencyLightColor, topStripPixelCount - 6, 2);
 			}
-
 			drawSpeed = false;
+			break;
+		}
+		// Build - 	Bright red fade up
+		// Warp - 	Red fades down, Bright white moving dot - Speed to 100%
+		// Travel - Bright white moving dot					- Speed to 100%
+		// Settle - dot narrows
+		case Theme_Space: {
+			static TrolleyPixel colorSpaceTop = RGBWPixel(255, 0, 0, 0, true);
+			static uint32_t spaceDelay = 0;
+			dotColor = colorSparkle;
+			dotCount = 1;
+			themeIndex++;
+			if (themeIndex == 0) {
+				spaceDelay = random(5, 10) * stripUpdateRate();
+			}
+			else if (themeIndex == spaceDelay) {
+				// playSound(audioFileSpace);
+			}
+			else if (themeIndex > spaceDelay && !soundIsPlaying(soundChannelMusic)) {
+				themeIndex = -1;
+			}
+			setUpperPixels(colorSpaceTop);
 			break;
 		}
 	}
@@ -957,7 +958,7 @@ void updateUpperPixelAnimation() {
 	switch (lightingTheme) {
 		case Theme_Holidays: {
 			if (currentSpeed != 0) {
-				drawSparkles(sparkleColor, 6, topStripStartIndex, topStripPixelCount);
+				drawSparkles(colorSparkle, 6, topStripStartIndex, topStripPixelCount);
 			}
 			break;
 		}
@@ -998,6 +999,12 @@ constexpr size_t flickerColorCount = sizeof(flickerColors) / sizeof(*flickerColo
 
 void updateLowerPixelAnimation() {
 	switch (lightingTheme) {
+		case Theme_WinterBells: {
+			for (unsigned i = 0; i < bottomStripPixelCount; ++i) {
+				setLowerPixels(winterBellsPixel(winterBells.lower(i)), i, 1);
+			}
+			break;
+		}
 		case Theme_Party: {
 			if (currentSpeed == 0) {
 				setLowerPixels(colorInterior);
@@ -1024,25 +1031,24 @@ void updateLowerPixelAnimation() {
 			break;
 		}
 		case Theme_Spooky: {
-			static int16_t flickerColorIndex = -1;
 			static int16_t flickerDelay = 1;
-			if (--flickerDelay <= 0) {
-				flickerColorIndex++;
-				if (flickerColorIndex >= flickerColorCount) {
-					flickerColorIndex = 0;
+			if (themeIndex < 0 || --flickerDelay <= 0) {
+				themeIndex++;
+				if (themeIndex >= flickerColorCount) {
+					themeIndex = 0;
 				}
-				else if (flickerColorIndex == 1) {
+				else if (themeIndex == 1) {
 					playSound(audioFileShortCircuit);
 				}
-				else if (flickerColorIndex == 10) {
+				else if (themeIndex == 10) {
 					currentSpeed *= 0.01f;
 				}
-				flickerDelay = flickerColors[flickerColorIndex].duration;
+				flickerDelay = flickerColors[themeIndex].duration;
 				if (flickerDelay == 0) {
-					flickerDelay = random(4 * stripUpdateRate, 8 * stripUpdateRate);
+					flickerDelay = random(4, 8) * stripUpdateRate();
 				}
 			}
-			setLowerPixels(RGBWPixel(flickerColors[flickerColorIndex].r, flickerColors[flickerColorIndex].g, flickerColors[flickerColorIndex].b, 0));
+			setLowerPixels(RGBWPixel(flickerColors[themeIndex].r, flickerColors[themeIndex].g, flickerColors[themeIndex].b, 0));
 			break;
 		}
 		case Theme_Festive: {
@@ -1067,7 +1073,7 @@ void updateLowerPixelAnimation() {
 		}
 		case Theme_Emergency: {
 			if (currentSpeed != 0) {
-				bool rightSide = emergencyLights[emergencyLightIndex].rightSide;
+				bool rightSide = emergencyLights[themeIndex].rightSide;
 				setLowerPixels(!rightSide ? emergencyInteriorColor : colorBlack, 0, bottomStripPixelCount / 2);
 				setLowerPixels(rightSide ? emergencyInteriorColor : colorBlack, bottomStripPixelCount / 2, bottomStripPixelCount / 2);
 			}
@@ -1079,14 +1085,13 @@ void updateLowerPixelAnimation() {
 		case Theme_Holidays: {
 			setLowerPixels(colorInterior);
 			if (currentSpeed != 0) {
-				drawSparkles(sparkleColor, 6, bottomStripStartIndex, bottomStripPixelCount);
+				drawSparkles(colorSparkle, 6, bottomStripStartIndex, bottomStripPixelCount);
 				float speedFactor = abs(currentSpeed) / abs(lastTargetSpeed);
 				setLowerPixels(mixColors(colorInterior, currentSpeed <= 0 ? colorRedBright : colorGreenBright, speedFactor), 0, 4);
 				setLowerPixels(mixColors(colorInterior, currentSpeed > 0 ? colorRedBright : colorGreenBright, speedFactor), bottomStripPixelCount - 4, 4);
 			}
 			break;
 		}
-		case Theme_Basic:
 		default: {
 			setLowerPixels(colorInterior);
 			break;
@@ -1100,17 +1105,15 @@ void updateLowerPixelAnimation() {
 //--------------------------------------------
 
 void updateMotorPWM() {
-	if (currentSpeed > 0.0f) {
-		motorForward.set(currentSpeed);
-		motorReverse.set(0);
-	}
-	else if (currentSpeed < 0.0f) {
-		motorForward.set(0);
-		motorReverse.set(-currentSpeed);
+	const uint16_t duty = lroundf(abs(currentSpeed) / 100.0f * motorPWMFullScale);
+	// Clear the opposite direction before driving the motor.
+	if (currentSpeed > 0) {
+		ledcWrite(pinDRV8871ReversePWM, 0);
+		ledcWrite(pinDRV8871ForwardPWM, duty);
 	}
 	else {
-		motorForward.set(0.0f);
-		motorReverse.set(0.0f);
+		ledcWrite(pinDRV8871ForwardPWM, 0);
+		ledcWrite(pinDRV8871ReversePWM, currentSpeed < 0 ? duty : 0);
 	}
 }
 
@@ -1142,6 +1145,7 @@ void updateMotorSpeed() {
 		}
 
 		if (currentSpeed != 0) {
+			const float musicVolume = lightingTheme == Theme_Storm ? 0.2f : 1.0f;
 			if (audioFFT != NULL && !soundIsPlaying(soundChannelMusic)) {
 				audioFFT->setEnabled(false);
 				switch (lightingTheme) {
@@ -1160,8 +1164,12 @@ void updateMotorSpeed() {
 						playSound(audioFileBelieve);
 						// playSound(audioFileSweep);
 						break;
+					case Theme_WinterBells:
+						audioFFT->setEnabled(true);
+						playSound(audioFileCarolBells);
+						break;
 					case Theme_Storm:
-						playSound(audioFileRain, 0.5f);
+						playSound(audioFileRain, musicVolume);
 						break;
 				}
 			}
@@ -1170,10 +1178,10 @@ void updateMotorSpeed() {
 			float target = abs(targetSpeed);
 	
 			if (target != 0 || lastTargetSpeed == 0.0f) {
-				setVolume(1.0f, soundChannelMusic);
+				setVolume(musicVolume, soundChannelMusic);
 			}
 			else {
-				setVolume(current / abs(lastTargetSpeed), soundChannelMusic);
+				setVolume(musicVolume * current / abs(lastTargetSpeed), soundChannelMusic);
 			}
 		}
 		else if (soundIsPlaying(soundChannelMusic)) {
@@ -1182,7 +1190,7 @@ void updateMotorSpeed() {
 	}
 }
 
-float motorSpeedToHomekitSpeed(float speed) {
+float motorSpeedToControlSpeed(float speed) {
 	if (speed == 0) {
 		return 0;
 	}
@@ -1191,7 +1199,7 @@ float motorSpeedToHomekitSpeed(float speed) {
 	}
 }
 
-float homekitSpeedToMotorSpeed(float speed) {
+float controlSpeedToMotorSpeed(float speed) {
 	if (speed == 0) {
 		return 0;
 	}
@@ -1203,8 +1211,8 @@ float homekitSpeedToMotorSpeed(float speed) {
 void setMotorSpeed(float speed, bool immediate=false) {
 	SerPrintf("Set Motor Speed: %.2f%s\n", speed, immediate ? " (immediate)" : "");
 
-	speed = constrain(speed, -homeKitFullScale, homeKitFullScale);
-	speed = homekitSpeedToMotorSpeed(speed);
+	speed = constrain(speed, -controlFullScale, controlFullScale);
+	speed = controlSpeedToMotorSpeed(speed);
 
 	if ((speed != 0 && targetSpeed == 0) || (speed > 0 && targetSpeed < 0) || (speed < 0 && targetSpeed > 0)) {
 		playSound(audioFileDing2);
@@ -1287,7 +1295,7 @@ constexpr uint32_t startColor = MAKE_RGB_STATUS(0, 1, 1);
 constexpr uint32_t connectingColor = MAKE_RGB_STATUS(0, 0, 1);
 constexpr uint32_t readyColor = MAKE_RGB(0, ledStatusLevel, 0);
 
-Pixel indicator(indicatorDataPin, "GRB");
+Adafruit_NeoPixel indicator(1, indicatorDataPin, NEO_GRB + NEO_KHZ800);
 uint32_t currentIndicatorColor = 0xFFFFFFFF;
 
 void setIndicator(uint32_t color) {
@@ -1296,11 +1304,12 @@ void setIndicator(uint32_t color) {
 
 		if (color & whiteColorFlag) {
 			color &= 0xFF;
-			indicator.set(indicator.RGB(color, color, color), 1);
+			indicator.setPixelColor(0, color, color, color);
 		}
 		else {
-			indicator.set(indicator.RGB(R_COMP(color), G_COMP(color), B_COMP(color)), 1);
+			indicator.setPixelColor(0, R_COMP(color), G_COMP(color), B_COMP(color));
 		}
+		indicator.show();
 	}
 }
 
@@ -1321,225 +1330,69 @@ void flashIndicator(uint32_t color, uint16_t count, uint16_t period) {
 
 void startAutoMode();
 
-struct Switch_Auto : Service::Switch {
-	SpanCharacteristic *on;
-
-	Switch_Auto() : Service::Switch() {
-		new Characteristic::Name("Auto");
-		new Characteristic::ConfiguredName("Auto");
-		on = new Characteristic::On(false);
-	}
-
-	bool update() {
-		autoMode = (bool)on->getNewVal();
-		if (autoMode) {
-			startAutoMode();
-		}
-		else {
-			setMotorSpeed(0);
-		}
-		return true;
-	}
-	void off() {
-		on->setVal(false);
-		autoMode = false;
-	}
-};
-
-Switch_Auto *switchAuto = NULL;
-
-//--------------------------------------------
-
-void characteristicNameAndConfigured(const char* name) {
-	new Characteristic::Name(name);
-	new Characteristic::ConfiguredName(name);
+void applyLighting() {
+	updateStrip();
 }
 
-//--------------------------------------------
-
-struct Sound_Control : Service::LightBulb {
-	SpanCharacteristic *on;
-	SpanCharacteristic *volume;
-
-	Sound_Control() : Service::LightBulb() {
-		characteristicNameAndConfigured("Sound");
-		on = new Characteristic::On(true);
-		volume = new Characteristic::Brightness(100, true);
-		update();
-	}
-
-	bool update() {
-		float value = pow(10, volume->getNewVal<float>() / 100.0) / 10.0;
-		audioI2S->SetGain(on->getNewVal() * value);
-		return true;
-	}
-};
-
-//--------------------------------------------
-
-struct Light_Control : Service::LightBulb {
-	SpanCharacteristic *on;
-	SpanCharacteristic *brightness;
-
-	Light_Control() : Service::LightBulb() {
-		characteristicNameAndConfigured("Lighting");
-		on = new Characteristic::On(true);
-		brightness = new Characteristic::Brightness(50, true);
-		update();
-	}
-
-	bool update() {
-		uint16_t brightnessVal = on->getNewVal<bool>() * (brightness->getNewVal<float>() / 100.0f * 50);
-		
-		if (brightnessVal != ledBrightness) {
-			setLEDBrightness(brightnessVal);
-			updateStrip();
-		}
-		return true;
-	}
-};
-
-//--------------------------------------------
-
-struct Motor_Control : Service::Fan {
-	SpanCharacteristic *active;
-	SpanCharacteristic *speed;
-	SpanCharacteristic *direction;
-
-	Motor_Control() : Service::Fan() {
-		characteristicNameAndConfigured("Drive");
-		active = new Characteristic::Active(false);
-		speed = new Characteristic::RotationSpeed(50, true);
-		direction = new Characteristic::RotationDirection(true);
-	}
-
-	bool update() {
-		if (switchAuto != NULL) {
-			switchAuto->off();
-		}
-		// SerPrintf("Motor Control Update: Active=%d, Speed=%d, Direction=%d\n", active->getNewVal(), speed->getNewVal(), direction->getNewVal());
-		setMotorSpeed(active->getNewVal() * (direction->getNewVal() == 1 ? 1.0f : -1.0f) * (float)speed->getNewVal());
-		return true;
-	}
-	void loop() {
-		float homekitSpeed = motorSpeedToHomekitSpeed(targetSpeed);
-		if (active->getVal() != (homekitSpeed != 0.0f)) {
-			active->setVal(homekitSpeed != 0.0f);
-		}
-		if (homekitSpeed != 0.0f && direction->getVal() != (homekitSpeed >= 0.0f)) {
-			direction->setVal(homekitSpeed >= 0.0f);
-		}
-		if (homekitSpeed != 0.0f && abs(speed->getVal() - abs(homekitSpeed)) > 0.05f) {
-			speed->setVal(abs(homekitSpeed));
-		}
-	}
-};
-
-//--------------------------------------------
-
-struct TVInput : Service::InputSource {
-
-  SpanCharacteristic *inputID;
-  SpanCharacteristic *inputName;
-  
-  TVInput(uint32_t id, const char *name) : Service::InputSource() {
-	 inputID = new Characteristic::Identifier(id);
-	 inputName = new Characteristic::ConfiguredName(name);
-	 new Characteristic::IsConfigured(Characteristic::IsConfigured::CONFIGURED);
-	 new Characteristic::CurrentVisibilityState(Characteristic::CurrentVisibilityState::VISIBLE);
-  }
-};
-
-struct ThemeInputRec {
-	uint32_t id;
-	const char *name;
-};
-
-ThemeInputRec themeInputs[] = {
-	{ Theme_Basic, "Basic" },
-	{ Theme_Festive, "Festive" },
-	{ Theme_Holidays, "Holidays" },
-	{ Theme_Party, "Party" },
-	{ Theme_Spooky, "Spooky" },
-	{ Theme_Storm, "Storm" },
-	{ Theme_Space, "Space" },
-	{ Theme_Emergency, "Emergency" },
-};
-
-constexpr size_t themeInputCount = sizeof(themeInputs) / sizeof(*themeInputs);
-
-struct Theme_Control : Service::Television {
-	SpanCharacteristic *active;
-	SpanCharacteristic *activeID;
-	SpanCharacteristic *displayOrder;
-
-	Theme_Control() : Service::Television() {
-		new Characteristic::ConfiguredName("Theme");
-		active = new Characteristic::Active(true);
-		activeID = new Characteristic::ActiveIdentifier(Theme_Basic, false);
-		new Characteristic::RemoteKey();
-		
-		TLV8 orderTLV;
-
-		for (auto i=0; i<themeInputCount; i++) {
-			orderTLV.add(1, themeInputs[i].id);
-			if (i < themeInputCount - 1) {
-				orderTLV.add(0);
-			}
-		}
-
-		displayOrder = new Characteristic::DisplayOrder(orderTLV);
-
-		for (auto i=0; i<themeInputCount; i++) {
-			this->addLink(new TVInput(themeInputs[i].id, themeInputs[i].name));
-		}
-
-		updateTheme();
-	}
-	
-	void updateTheme() {
-		setTheme(activeID->getNewVal());
-	}
-	boolean update() {
-		if (activeID->updated()) {
-			updateTheme();
-		}
-		return true;
-	}
-	void loop() {
-		if (active->getVal() != 1) {
-			active->setVal(1);
-		}
-	}
-};
-
-//--------------------------------------------
-
-void createDevices() {
-	SPAN_ACCESSORY();   // create Bridge
-
-	SPAN_ACCESSORY(accessoryName);
-		switchAuto = new Switch_Auto();
-		new Motor_Control();
-		new Theme_Control();
-		new Light_Control();
-		new Sound_Control();
+void applyVolume() {
+	const float gain = volumePercent == 0 ? 0.0f : powf(10.0f, volumePercent / 100.0f) / 10.0f;
+	audioI2S->SetGain(gain);
 }
 
-//--------------------------------------------
-
-void statusChanged(HS_STATUS status) {
-	if (wifiConnected && status == HS_WIFI_CONNECTING) {
-		wifiConnected = false;
-		setIndicator(connectingColor);
-		SerPrintf("Lost WIFI Connection...\n");
-	}
+State readControlState() {
+	State state;
+	state.theme = lightingTheme;
+	state.automatic = autoMode;
+	state.speed = int8_t(lroundf(motorSpeedToControlSpeed(targetSpeed)));
+	state.lighting = lightingPercent;
+	state.volume = volumePercent;
+	return state;
 }
 
-void wifiReady(int ready) {
-	wifiConnected = true;
-	setIndicator(readyColor);
-	SerPrintf("WIFI: Connected.\n");
+void applyControlCommand(const Command& command) {
+	switch (command.setting) {
+		case Setting::Theme:
+			setTheme(static_cast<ThemeType>(command.value));
+			break;
+		case Setting::Auto:
+			autoMode = command.value != 0;
+			if (autoMode) startAutoMode();
+			else setMotorSpeed(0);
+			return;
+		case Setting::Speed:
+			autoMode = false;
+			setMotorSpeed(command.signedValue());
+			return;
+		case Setting::Lighting:
+			lightingPercent = command.value;
+			applyLighting();
+			break;
+		case Setting::Volume:
+			volumePercent = command.value;
+			applyVolume();
+			break;
+	}
+	settingsDirty = true;
+	lastSettingChange = millis();
+}
+
+void restoreSettings() {
+	preferencesReady = controlPreferences.begin("trolley", false);
+	if (!preferencesReady) return;
+	const uint8_t theme = controlPreferences.getUChar("theme", Theme_Basic);
+	lightingTheme = validTheme(theme) ? static_cast<ThemeType>(theme) : Theme_Basic;
+	lightingPercent = min(uint8_t(100), controlPreferences.getUChar("lighting", 50));
+	volumePercent = min(uint8_t(100), controlPreferences.getUChar("volume", 100));
+}
+
+void saveSettingsIfNeeded() {
+	// Debounce flash writes while sliders are being dragged. Motion always boots stopped.
+	if (!preferencesReady || !settingsDirty || millis() - lastSettingChange < 1000) return;
+	const bool savedTheme = controlPreferences.putUChar("theme", lightingTheme) == 1;
+	const bool savedLighting = controlPreferences.putUChar("lighting", lightingPercent) == 1;
+	const bool savedVolume = controlPreferences.putUChar("volume", volumePercent) == 1;
+	settingsDirty = !(savedTheme && savedLighting && savedVolume);
+	lastSettingChange = millis();
 }
 
 //--------------------------------------------
@@ -1550,6 +1403,12 @@ void setup() {
 		digitalWrite(indicatorPowerPin, HIGH);
 	}
 	
+	indicator.begin();
+	lightStrip.begin();
+	ledcAttach(pinDRV8871ForwardPWM, motorPWMFrequency, motorPWMResolution);
+	ledcAttach(pinDRV8871ReversePWM, motorPWMFrequency, motorPWMResolution);
+	updateMotorPWM();
+
 	#ifdef XDEBUG
 	flashIndicator(flashColor, 15, 150);
 	setIndicator(startColor);
@@ -1559,6 +1418,7 @@ void setup() {
 	SerPrintf("ElectroTrolley Startup\n");
 
 	SerPrintf("Setup LEDs...\n");
+	restoreSettings();
 	buildGammaTable();
 	clearStrip();
 	updateDirectionPixels(false, false);
@@ -1590,21 +1450,11 @@ void setup() {
 	audioOuts[soundChannelMusic] = audioFFT;
 	audioFiles[soundChannelMusic] = new AudioFileSourceSPIFFS();
 
-	SerPrintf("Init HomeSpan...\n");
-	homeSpan.setSketchVersion(versionString);
-	homeSpan.setConnectionCallback(wifiReady);
-	homeSpan.setStatusCallback(statusChanged);
-	// homeSpan.enableWebLog(50);
-	// homeSpan.setSerialInputDisable(true);
-	homeSpan.begin(Category::Bridges, displayName, DEFAULT_HOST_NAME, modelName);
-
-	SerPrintf("Create devices...\n");
-	createDevices();
-
-	SerPrintf("Init complete.\n");
-
-	SerPrintf("Wait for WiFi...\n");
-	setIndicator(connectingColor);
+	applyVolume();
+	SerPrintf("Init Bluetooth...\n");
+	bluetoothReady = TrolleyBLE::begin(readControlState());
+	setIndicator(bluetoothReady ? connectingColor : flashColor);
+	SerPrintf("Init complete. BLE ready: %d\n", bluetoothReady);
 }
 
 enum AutoModeState {
@@ -1660,7 +1510,9 @@ void checkKeyboardInput() {
 }
 
 void loop() {
-	homeSpan.poll();
+	TrolleyBLE::poll(readControlState, applyControlCommand);
+	setIndicator(bluetoothReady ? (TrolleyBLE::connected() ? readyColor : connectingColor) : flashColor);
+	saveSettingsIfNeeded();
 
 	// checkKeyboardInput();
 
@@ -1669,7 +1521,7 @@ void loop() {
 	static uint32_t maxLEDTimeMS = 0;
 	static uint32_t lastStripUpdate = 0;
 	static uint32_t stripUpdateCount = 0;
-	if ((now - lastStripUpdate) >= stripUpdatePeriod()) {
+	if ((now - lastStripUpdate) >= stripUpdatePeriodMS()) {
 		lastStripUpdate = now;
 		updateUpperPixelAnimation();
 		updateLowerPixelAnimation();
@@ -1725,6 +1577,7 @@ void loop() {
 	}
 
 	updateMotorSpeed();
+	TrolleyBLE::publish(readControlState());
 
 	static uint32_t maxAudioTimeMS = 0;
 	uint32_t audioStartTime = millis();

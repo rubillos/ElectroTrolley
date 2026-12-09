@@ -4,5 +4,8 @@
 .vscode/launch.json
 .vscode/ipch
 
+xcuserdata/
+*.xcuserstate
+
 other/HAP-R2.pdf
 other/PairingData.txt

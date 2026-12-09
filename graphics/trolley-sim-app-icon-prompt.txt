@@ -1,0 +1,8 @@
+Tool: built-in image_gen
+Reference/edit source: TrolleyApp/TrolleyApp/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+Asset: TrolleySim/TrolleySim/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
+Use case: lighting-weather
+Asset type: TrolleySim app icon for macOS and iOS, opaque square 1024 x 1024 PNG.
+Primary request: Adapt the reference trolley icon into a dramatic night-time simulator icon. Preserve the exact red-and-cream vintage model trolley, side-view silhouette, wheels, overhead pole, window frames, proportions, and centered composition. Change the pale background to deep midnight navy, almost black, with a subtle soft vignette. Darken the trolley body as if viewed at night, keeping the red and cream recognizable. Illuminate the upper cupola windows with brilliant cyan LED light and the lower passenger windows with brilliant warm-white light. Add restrained cyan bloom around the cupola and soft warm light on the window frames. Make the lights the brightest focal point; the surrounding body stays dim. Keep the trolley large and legible at small icon sizes with safe margins for system corner masking.
+Constraints: full square canvas, fully opaque, no baked-in rounded corners, no border, no added text or symbols, no device mockup, no new objects. Keep the source trolley faithful and recognizable. This is a new derivative asset; leave the reference file untouched.
