@@ -19,9 +19,11 @@ The implementation in `src/main.cpp`, `src/TrolleyProtocol.h`, and `src/TrolleyB
 | --- | --- |
 | Themes | The app reads the available theme IDs, names, and alphabetical display order from the trolley on each connection. Theme IDs remain stable when reordered. Selecting a theme stops the previous theme music. First-boot default: Basic. |
 | Auto | Enables repeated automatic trips. Turning it off requests a gradual stop. Always off at boot. |
-| Speed | Signed slider from −100% (reverse) to +100% (forward). Zero requests a stop. Any manual speed command disables Auto. The slider snaps to zero within ±4% and holds there until dragged beyond ±8%, with haptic feedback. Rev, Stop, and Fwd buttons send −50%, 0%, and +50%, respectively. Always zero at boot. |
+| Speed | Signed slider from −100% (reverse) to +100% (forward). Zero requests a stop. Any manual speed command disables Auto. The slider snaps to zero within ±4% and holds there until dragged beyond ±8%, with haptic feedback. Backward-play, stop, and forward-play symbol buttons send −50%, 0%, and +50%, respectively, in both the iOS app and simulator. Always zero at boot. |
 | Lighting | Global 0–100% brightness for both strips and direction lights, including direct theme effects. Zero turns all trolley lights off. First-boot default: 50%. The onboard status LED is independent. |
 | Volume | Master 0–100% sound volume, using a logarithmic curve above zero. Zero mutes all sound. First-boot default: 100%. |
+
+The iOS app keeps the Auto label and switch together on one line, moving them below the direction buttons when the row is too narrow.
 
 Nonzero signed speed maps to the motor's configured operating range of approximately 30–75% PWM; zero stops it. Speed changes and reversals ramp gradually. Reported speed is the requested target, not measured motion. Theme, Lighting, and Volume are saved to NVS after one second without a settings change. Auto and speed are never restored on reboot.
 

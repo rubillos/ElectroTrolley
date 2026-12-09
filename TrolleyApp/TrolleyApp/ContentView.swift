@@ -89,35 +89,15 @@ struct ContentView: View {
 
     private var controls: some View {
         VStack(spacing: 14) {
-            HStack {
-                Button("Rev") {
-                    setManualSpeed(-50)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    speedButtons
+                    Spacer(minLength: 16)
+                    autoControl
                 }
-                .buttonStyle(.bordered)
-                .accessibilityHint("Sets reverse speed to 50 percent and turns off Auto")
-
-                Button("Stop") {
-                    setManualSpeed(0)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityHint("Stops the trolley and turns off Auto")
-
-                Button("Fwd") {
-                    setManualSpeed(50)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityHint("Sets forward speed to 50 percent and turns off Auto")
-
-                Spacer()
-
-                HStack(spacing: 8) {
-                    Text("Auto")
-                    Toggle("Auto", isOn: Binding(
-                        get: { trolley.value(for: .auto) != 0 },
-                        set: { trolley.set(.auto, to: $0 ? 1 : 0) }
-                    ))
-                    .labelsHidden()
-                    .fixedSize()
+                VStack(alignment: .trailing, spacing: 14) {
+                    speedButtons.frame(maxWidth: .infinity, alignment: .leading)
+                    autoControl
                 }
             }
 
@@ -169,6 +149,52 @@ struct ContentView: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 16)
         .background(.regularMaterial)
+    }
+
+    private var speedButtons: some View {
+        HStack {
+            Button {
+                setManualSpeed(-50)
+            } label: {
+                Image(systemName: "play.fill")
+                    .scaleEffect(x: -1, y: 1)
+                    .frame(width: 20)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel("Reverse")
+            .accessibilityHint("Sets reverse speed to 50 percent and turns off Auto")
+
+            Button {
+                setManualSpeed(0)
+            } label: {
+                Image(systemName: "stop.fill").frame(width: 20)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel("Stop")
+            .accessibilityHint("Stops the trolley and turns off Auto")
+
+            Button {
+                setManualSpeed(50)
+            } label: {
+                Image(systemName: "play.fill").frame(width: 20)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel("Forward")
+            .accessibilityHint("Sets forward speed to 50 percent and turns off Auto")
+        }
+        .fixedSize()
+    }
+
+    private var autoControl: some View {
+        HStack(spacing: 8) {
+            Text("Auto")
+            Toggle("Auto", isOn: Binding(
+                get: { trolley.value(for: .auto) != 0 },
+                set: { trolley.set(.auto, to: $0 ? 1 : 0) }
+            ))
+            .labelsHidden()
+        }
+        .fixedSize()
     }
 
     private func setManualSpeed(_ speed: Int) {
