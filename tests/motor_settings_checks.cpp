@@ -34,6 +34,10 @@ constexpr uint16_t motorPWMFullScale = 1023;
 uint16_t duties[3]{};
 std::vector<uint32_t> frequencies;
 bool failPWM = false;
+bool usbConnected = false, usbSuspended = false, usbMotorInhibited = false;
+
+bool tud_connected() { return usbConnected; }
+bool tud_suspended() { return usbSuspended; }
 
 uint32_t millis() { return clockMS; }
 void ledcWrite(uint8_t pin, uint16_t duty) { duties[pin] = duty; }
@@ -134,5 +138,55 @@ int main() {
     restoreSettings();
     assert(minMotorSpeed == 30 && maxMotorSpeed == 75 && motorPWMFrequency == 500);
     assert(defaultSpeedPercent == 5);
-    std::cout << "Firmware motor settings checks passed (live range/PWM changes, rollback, NVS debounce, restore, and write retries).\n";
+
+    // Only the physical motor output is inhibited. Virtual motion and Auto continue.
+    currentSpeed = 45;
+    targetSpeed = 60;
+    autoMode = true;
+    updateMotorPWM();
+    assert(duties[1] != 0 && duties[2] == 0);
+    const auto movingState = readControlState().bytes();
+    usbConnected = true;
+    updateUSBMotorOutput();
+    assert(usbMotorInhibited && duties[1] == 0 && duties[2] == 0);
+    assert(currentSpeed == 45 && targetSpeed == 60 && autoMode);
+    assert(readControlState().bytes() == movingState);
+
+    currentSpeed = -40;
+    updateMotorPWM();
+    assert(duties[1] == 0 && duties[2] == 0);
+    assert(apply(Setting::Speed, uint8_t(int8_t(-50))) == Status::OK);
+    assert(targetSpeed == -52.5f && currentSpeed == -40 && !autoMode);
+    assert(apply(Setting::Auto, 1) == Status::OK && autoMode);
+    for (uint8_t index = 0; index < motorPWMFrequencies.size(); ++index) {
+        assert(apply(Setting::MotorPWM, index) == Status::OK);
+        assert(duties[1] == 0 && duties[2] == 0);
+        assert(targetSpeed == -52.5f && currentSpeed == -40 && autoMode);
+    }
+    assert(apply(Setting::Lighting, 20) == Status::OK && lightingPercent == 20);
+    assert(apply(Setting::Volume, 30) == Status::OK && volumePercent == 30);
+
+    // Removing USB restores the current duty even when the ramp has not changed.
+    usbConnected = false;
+    updateUSBMotorOutput();
+    assert(!usbMotorInhibited && duties[1] == 0 && duties[2] == lroundf(0.4f * motorPWMFullScale));
+    assert(targetSpeed == -52.5f && currentSpeed == -40 && autoMode);
+
+    // Every PWM write checks USB afresh, including before the loop notices a connection.
+    currentSpeed = 50;
+    usbConnected = true;
+    updateMotorPWM();
+    assert(!usbMotorInhibited && duties[1] == 0 && duties[2] == 0);
+    updateUSBMotorOutput();
+    assert(usbMotorInhibited);
+
+    // A suspended bus is inactive; resuming inhibits power again without changing state.
+    usbSuspended = true;
+    updateUSBMotorOutput();
+    assert(!usbMotorInhibited && duties[1] != 0 && duties[2] == 0);
+    usbSuspended = false;
+    updateUSBMotorOutput();
+    assert(usbMotorInhibited && duties[1] == 0 && duties[2] == 0);
+    assert(currentSpeed == 50 && targetSpeed == -52.5f && autoMode);
+    std::cout << "Firmware motor checks passed (USB output-only interlock, live settings, rollback, NVS debounce, restore, and write retries).\n";
 }

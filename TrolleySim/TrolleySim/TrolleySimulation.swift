@@ -32,6 +32,7 @@ enum SimulatorTheme: Int, CaseIterable, Identifiable {
         case .winterBells: "CarolBells.mp3"
         case .sugarPlum: "sugarplum.mp3"
         case .northernLights: "wizards.mp3"
+        case .space: "warp-ambience.mp3"
         default: nil
         }
     }
@@ -226,7 +227,13 @@ final class TrolleySimulation {
     }
     var musicGain: Double {
         guard moving else { return 0 }
+        if theme == .space { return masterGain }
         return masterGain * (theme == .storm ? 0.2 : 1) * stoppingFade
+    }
+    var musicTrack: String? {
+        guard moving else { return nil }
+        if theme == .space && !space.ambience { return nil }
+        return theme.music
     }
     var motionLabel: String {
         if !moving {
@@ -259,7 +266,10 @@ final class TrolleySimulation {
             winterBells = WinterBellsAnimation()
             sugarPlum = SugarPlumAnimation()
             northernLights = NorthernLightsAnimation()
-            space.reset(speed: motorSpeed, target: targetMotorSpeed)
+            space.reset(speed: motorSpeed, control: Double(speed))
+            if theme == .space && !moving && speed != 0 {
+                recordSpaceSound(space.command(speed: motorSpeed, control: Double(speed)))
+            }
         case .auto:
             automatic = value != 0
             autoPhase = .stopping
@@ -278,16 +288,18 @@ final class TrolleySimulation {
     }
 
     private func requestSpeed(_ value: Int) {
-        if value != 0 && (speed == 0 || value * speed < 0) { sounds.append("ding-2.wav") }
-        else if value == 0 && speed != 0 { sounds.append("ding-1.wav") }
+        if theme != .space {
+            if value != 0 && (speed == 0 || value * speed < 0) { sounds.append("ding-2.wav") }
+            else if value == 0 && speed != 0 { sounds.append("ding-1.wav") }
+        }
         speed = value
         targetMotorSpeed = value == 0 ? 0 : (30 + abs(Double(value)) * 0.45) * (value < 0 ? -1 : 1)
         if targetMotorSpeed != 0 { lastMovingTarget = targetMotorSpeed }
-        if theme == .space { recordSpaceSound(space.command(speed: motorSpeed, target: targetMotorSpeed)) }
+        if theme == .space { recordSpaceSound(space.command(speed: motorSpeed, control: Double(value))) }
     }
 
     private func recordSpaceSound(_ sound: SpaceAnimation.Sound) {
-        guard sound != .none else { return }
+        guard sound != .none && sound != .ambience else { return }
         effectRevision += 1
         sounds.removeAll { !$0.hasPrefix("ding-") }
         if let filename = sound.filename { sounds.append(filename) }
@@ -305,9 +317,13 @@ final class TrolleySimulation {
         boardingRemaining = max(0, boardingRemaining - dt)
         let previous = motorSpeed
         let step = 50 * dt
-        if motorSpeed < targetMotorSpeed { motorSpeed = min(targetMotorSpeed, motorSpeed + step) }
+        if theme == .space {
+            recordSpaceSound(space.advance(by: dt))
+            motorSpeed = space.motorSpeed
+        }
+        else if motorSpeed < targetMotorSpeed { motorSpeed = min(targetMotorSpeed, motorSpeed + step) }
         else if motorSpeed > targetMotorSpeed { motorSpeed = max(targetMotorSpeed, motorSpeed - step) }
-        if previous != 0 && motorSpeed == 0 { boardingRemaining = 5 }
+        if previous != 0 && motorSpeed == 0 && speed == 0 { boardingRemaining = 5 }
         // A reversal crosses zero safely but does not start a boarding cycle.
         if previous * motorSpeed < 0 { boardingRemaining = 0 }
 
@@ -351,8 +367,6 @@ final class TrolleySimulation {
             sugarPlum.advance(by: dt, moving: moving, stoppingFade: stoppingFade, sourceEnergy: energy)
         } else if theme == .northernLights {
             northernLights.advance(by: dt, moving: moving, stoppingFade: stoppingFade, sourceEnergy: energy)
-        } else if theme == .space {
-            recordSpaceSound(space.advance(by: dt, speed: motorSpeed))
         }
         updateLights(spectrum: spectrum, energy: energy)
         if let deadline = settingsSaveTime, elapsed >= deadline { saveSettings() }
@@ -428,8 +442,8 @@ final class TrolleySimulation {
             case .festive:
                 color = color.scaled(moving ? max(0.08, 1 - energy * 0.9) : 1)
             case .holidays:
-                if moving && (i < 4 || i >= 20) {
-                    color = (i < 4) == (motorSpeed > 0) ? .green : .red
+                if moving && (i < 2 || i >= 22) {
+                    color = (i < 2) == (motorSpeed > 0) ? .green : .red
                 }
             case .party:
                 if moving {
@@ -455,7 +469,8 @@ final class TrolleySimulation {
                 let positions = [progress * 15, 8 * (1 - progress), 24 - progress * 12, 16 + progress * 8]
                 for position in positions {
                     let shadow = max(0, 1 - abs(Double(i) - position) / 1.2)
-                    color = color.scaled(1 - opacity * shadow)
+                    let shadowGain = theme == .space ? 1 - space.impactFlash() : 1
+                    color = color.scaled(1 - opacity * shadow * shadowGain)
                 }
             }
             frame.lower[i] = color.lit(at: lighting)

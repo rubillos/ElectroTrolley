@@ -4,11 +4,19 @@ AudioOutputMixerStubWithStop::AudioOutputMixerStubWithStop(AudioOutputMixerWithS
 }
 
 bool AudioOutputMixerStubWithStop::begin() {
-    return parent->begin(id);
+    return parent->beginInput(id);
 }
 
 bool AudioOutputMixerStubWithStop::stop() {
-    return parent->stop(id);
+    return parent->stopInput(id);
+}
+
+AudioFramePosition AudioOutputMixerStubWithStop::nextAudioFrame() const {
+    return parent->nextAudioFrame(id);
+}
+
+AudioFramePosition AudioOutputMixerStubWithStop::playingAudioFrame() const {
+    return parent->timing->playingAudioFrame();
 }
 
 AudioOutputMixerStubWithStop *AudioOutputMixerWithStop::NewInput() {
@@ -24,7 +32,14 @@ AudioOutputMixerStubWithStop *AudioOutputMixerWithStop::NewInput() {
     return nullptr;
 }
 
-AudioOutputMixerWithStop::AudioOutputMixerWithStop(int buffSizeSamples, AudioOutput *dest) : AudioOutputMixer(buffSizeSamples, dest) {
+AudioOutputMixerWithStop::AudioOutputMixerWithStop(int buffSizeSamples, AudioOutput *dest, AudioOutputTiming *clock)
+    : AudioOutputMixer(buffSizeSamples, dest), timing(clock) {
+}
+
+AudioFramePosition AudioOutputMixerWithStop::nextAudioFrame(int id) const {
+    auto position = timing->nextAudioFrame();
+    position.frame += (writePtr[id] - readPtr + buffSize) % buffSize;
+    return position;
 }
 
 bool AudioOutputMixerWithStop::anyStubsRunning() {
@@ -36,24 +51,74 @@ bool AudioOutputMixerWithStop::anyStubsRunning() {
     return false;
 }
 
-bool AudioOutputMixerWithStop::begin(int id) {
+bool AudioOutputMixerWithStop::beginInput(int id) {
+    draining = false;
+    drainInput = -1;
+    if (!sinkStarted) {
+        // No previously queued PCM belongs to the newly started I2S stream.
+        for (int i = 0; i < buffSize; ++i) leftAccum[i] = rightAccum[i] = 0;
+        readPtr = 0;
+        for (auto& pointer : writePtr) pointer = 0;
+    }
+    // A restarted input joins the next unsubmitted mixer frame, rather than
+    // retaining the position where its previous track stopped.
+    writePtr[id] = readPtr;
     stubRunning[id] = true;
 
     if (!sinkStarted) {
         sinkStarted = true;
-        return sink->begin();
+        if (!sink->begin()) {
+            stubRunning[id] = false;
+            sinkStarted = false;
+            return false;
+        }
+        return true;
     } else {
         return true;
     }
 }
 
-bool AudioOutputMixerWithStop::stop(int id) {
+bool AudioOutputMixerWithStop::stopInput(int id) {
+    if (!stubRunning[id]) {
+        if (draining && drainInput == id && !drainOnStop) {
+            draining = false;
+            drainInput = -1;
+            sinkStarted = false;
+            return sink->stop();
+        }
+        return true;
+    }
+    const auto end = nextAudioFrame(id);
     stubRunning[id] = false;
 
     if (sinkStarted && !anyStubsRunning()) {
+        if (drainOnStop) {
+            drainEnd = end;
+            drainInput = id;
+            draining = true;
+            return true;
+        }
+        draining = false;
+        drainInput = -1;
         sinkStarted = false;
         return sink->stop();
     }
     return true;
 }
 
+bool AudioOutputMixerWithStop::loop() {
+    if (!sinkStarted) return true;
+    if (draining) {
+        const auto playing = timing->playingAudioFrame();
+        if (!playing.running || playing.generation != drainEnd.generation
+            || int32_t(playing.frame - drainEnd.frame) >= 0) {
+            draining = false;
+            drainInput = -1;
+            sinkStarted = false;
+            return sink->stop();
+        }
+    }
+    // With no active inputs the base mixer flushes pending PCM and fills
+    // available slots with silence. It returns as soon as I2S applies pressure.
+    return AudioOutputMixer::loop();
+}

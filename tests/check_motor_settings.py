@@ -7,7 +7,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 source = (root / "src/main.cpp").read_text()
-functions = ["currentMotorSettings", "updateMotorPWM", "changeMotorPWM",
+functions = ["currentMotorSettings", "usbHostActive", "updateMotorPWM", "updateUSBMotorOutput", "changeMotorPWM",
              "motorSpeedToControlSpeed", "controlSpeedToMotorSpeed", "readControlState",
              "applyControlCommand", "restoreSettings", "saveSettingsIfNeeded"]
 with tempfile.TemporaryDirectory(prefix="trolley-motor-settings-") as temporary:

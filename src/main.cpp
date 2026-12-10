@@ -2,6 +2,7 @@
 
 #include <Adafruit_NeoPixel.h>
 #include <Preferences.h>
+#include <tusb.h>
 #include "TrolleyBLE.h"
 
 using namespace TrolleyProtocol;
@@ -12,6 +13,7 @@ using namespace TrolleyProtocol;
 #include "AudioGeneratorWAV.h"
 #include "AudioGeneratorMP3.h"
 #include "AudioOutputI2S.h"
+#include "AudioOutputI2SClock.h"
 #include "AudioOutputMixerWithStop.h"
 #include "AudioOutputFFT.h"
 #include "WinterBells.h"
@@ -109,6 +111,7 @@ MotorSettings currentMotorSettings() {
 float currentSpeed = 0.0;
 float targetSpeed = 0.0;
 float lastTargetSpeed = 0.0;
+bool usbMotorInhibited = false;
 
 //--------------------------------------------
 
@@ -149,8 +152,8 @@ enum AudioFileEnum {
 	audioFileSugarPlum,
 	audioFileWizards,
 	audioFileWarpDeparture,
-	audioFileWarpReverse,
 	audioFileWarpArrival,
+	audioFileWarpAmbience,
 
 	audioFileCount
 };
@@ -175,14 +178,21 @@ AudioFileRec audioFilesList[audioFileCount] = {
 	{ "/CarolBells.mp3", soundChannelMusic },
 	{ "/sugarplum.mp3", soundChannelMusic },
 	{ "/wizards.mp3", soundChannelMusic },
-	{ "/warp-departure.wav", soundChannelSFX2 },
-	{ "/warp-reverse.wav", soundChannelSFX2 },
-	{ "/warp-arrival.wav", soundChannelSFX2 },
+	{ "/warp.wav", soundChannelSFX2 },
+	{ "/warp-out.wav", soundChannelSFX2 },
+	{ "/warp-ambience.mp3", soundChannelMusic },
 };
 
 constexpr uint32_t mixerSampleCount = 64;
+// Match ESP8266Audio's existing DMA defaults explicitly, and use the same
+// configuration to align Space's visual timeline with audible WAV playback.
+constexpr uint32_t audioDMABufferCount = 5;
+constexpr uint32_t audioDMAFramesPerBuffer = 576;
+constexpr uint32_t spaceAudioSampleRate = 11025;
+constexpr float spaceAudioOutputLatency = float(audioDMABufferCount * audioDMAFramesPerBuffer + mixerSampleCount)
+    / spaceAudioSampleRate;
 
-AudioOutputI2S* audioI2S = NULL;
+AudioOutputI2SClock* audioI2S = NULL;
 AudioOutputFFT* audioFFT = NULL;
 AudioOutputMixerWithStop* mixer = NULL;
 AudioOutput* audioOuts[mixerInputCount] = { NULL };
@@ -193,8 +203,10 @@ void stopSound(SoundChannelType channel) {
 	if (channel<mixerInputCount && audioGens[channel]!=NULL && audioOuts[channel]!=NULL) {
 		if (audioGens[channel]->isRunning()) {
 			audioGens[channel]->stop();
-			audioOuts[channel]->stop();
 		}
+		// Also cancel this channel's natural-EOF drain when a new command
+		// or theme explicitly stops it after its decoder has already finished.
+		audioOuts[channel]->stop();
 		if (audioFiles[channel]!=NULL) {
 			audioFiles[channel]->close();
 		}
@@ -243,14 +255,17 @@ void playSound(AudioFileEnum soundIndex, float volume = 1.0f) {
 void updateAudio() {
 	for (auto i=0; i<mixerInputCount; i++) {
 		if (audioGens[i]->isRunning()) {
+			mixer->setDrainOnStop(true);
 			if (!audioGens[i]->loop()) {
 				SerPrintf("Generator %s finished.\n", soundChannelNames[i]);
 				audioGens[i]->stop();
 				audioOuts[i]->stop();
 				audioFiles[i]->close();
 			}
+			mixer->setDrainOnStop(false);
 		}
 	}
+	mixer->loop();
 }
 
 //--------------------------------------------
@@ -268,10 +283,24 @@ uint32_t musicThemeLastFrame = 0;
 
 void handleSpaceSound(Space::Sound sound) {
 	switch (sound) {
-		case Space::Sound::departure: playSound(audioFileWarpDeparture); break;
-		case Space::Sound::reverse: playSound(audioFileWarpReverse); break;
-		case Space::Sound::arrival: playSound(audioFileWarpArrival); break;
-		case Space::Sound::cancel: stopSound(soundChannelSFX2); break;
+		case Space::Sound::departure:
+			playSound(audioFileWarpDeparture);
+			stopSound(soundChannelMusic);
+			break;
+		case Space::Sound::ambience:
+			audioFFT->setEnabled(false);
+			playSound(audioFileWarpAmbience);
+			break;
+		case Space::Sound::arrival:
+			// Keep I2S running through the handoff so the queued ambience
+			// ends as warp-out reaches the speaker.
+			playSound(audioFileWarpArrival);
+			stopSound(soundChannelMusic);
+			break;
+		case Space::Sound::cancel:
+			stopSound(soundChannelSFX2);
+			stopSound(soundChannelMusic);
+			break;
 		default: break;
 	}
 }
@@ -286,7 +315,13 @@ void setTheme(ThemeType theme) {
 		winterBells.reset();
 		sugarPlum.reset();
 		northernLights.reset();
-		spaceAnimation.reset(currentSpeed, targetSpeed);
+		spaceAnimation.reset(currentSpeed, currentMotorSettings().controlSpeed(targetSpeed),
+		    minMotorSpeed, maxMotorSpeed, spaceAudioOutputLatency);
+		if (theme == Theme_Space && spaceAnimation.ambience) handleSpaceSound(Space::Sound::ambience);
+		else if (theme == Theme_Space && targetSpeed != 0) {
+			handleSpaceSound(spaceAnimation.command(currentSpeed, currentMotorSettings().controlSpeed(targetSpeed),
+			    minMotorSpeed, maxMotorSpeed, spaceAudioOutputLatency));
+		}
 		spaceLastFrame = millis();
 		musicThemeLastFrame = millis();
 		SerPrintf("Theme selected: %d\n", lightingTheme);
@@ -657,7 +692,8 @@ void drawPassengers() {
 			const float elapsed = float(now - passengers[i].startedAt) / 1000.0f;
 			const float remaining = abs(passengers[i].targetPosition - passengers[i].position)
 				/ (abs(passengers[i].speed) * stripUpdateRate());
-			setLowerDot(colorBlack, passengers[i].position, 2.0f, PassengerAnimation::opacity(elapsed, remaining));
+			const float shadowGain = lightingTheme == Theme_Space ? 1 - spaceAnimation.impactFlash() : 1;
+			setLowerDot(colorBlack, passengers[i].position, 2.0f, PassengerAnimation::opacity(elapsed, remaining) * shadowGain);
 		}
 	}
 }
@@ -872,7 +908,8 @@ void updateUpperPixelAnimation() {
 					setPixel(mixColors(colorBlack, soundColors[i], 0.5), topStripStartIndex + i);
 				}
 			}
-			else if (audioFFT != NULL && audioFFT->fftReady()) {
+			else if (audioFFT != NULL) {
+				audioFFT->fftReady();
 				float* fftResults = audioFFT->fftResults();
 
 				for (auto i=0; i<topStripPixelCount; i++) {
@@ -962,7 +999,7 @@ void updateUpperPixelAnimation() {
 		}
 		case Theme_Space: {
 			const uint32_t now = millis();
-			handleSpaceSound(spaceAnimation.advance(float(now - spaceLastFrame) / 1000, currentSpeed));
+			handleSpaceSound(spaceAnimation.advance(float(now - spaceLastFrame) / 1000));
 			spaceLastFrame = now;
 			for (unsigned i = 0; i < topStripPixelCount; ++i) {
 				setPixel(musicThemePixel(spaceAnimation.upper(i)), topStripStartIndex + i);
@@ -1128,8 +1165,8 @@ void updateLowerPixelAnimation() {
 			if (currentSpeed != 0) {
 				drawSparkles(colorSparkle, 6, bottomStripStartIndex, bottomStripPixelCount);
 				float speedFactor = abs(currentSpeed) / abs(lastTargetSpeed);
-				setLowerPixels(mixColors(colorInterior, currentSpeed <= 0 ? colorRedBright : colorGreenBright, speedFactor), 0, 4);
-				setLowerPixels(mixColors(colorInterior, currentSpeed > 0 ? colorRedBright : colorGreenBright, speedFactor), bottomStripPixelCount - 4, 4);
+				setLowerPixels(mixColors(colorInterior, currentSpeed <= 0 ? colorRedBright : colorGreenBright, speedFactor), 0, 2);
+				setLowerPixels(mixColors(colorInterior, currentSpeed > 0 ? colorRedBright : colorGreenBright, speedFactor), bottomStripPixelCount - 2, 2);
 			}
 			break;
 		}
@@ -1145,8 +1182,13 @@ void updateLowerPixelAnimation() {
 
 //--------------------------------------------
 
+bool usbHostActive() {
+	// Detect the USB bus itself, independently of an open CDC serial terminal.
+	return tud_connected() && !tud_suspended();
+}
+
 void updateMotorPWM() {
-	const uint16_t duty = lroundf(abs(currentSpeed) / 100.0f * motorPWMFullScale);
+	const uint16_t duty = usbHostActive() ? 0 : lroundf(abs(currentSpeed) / 100.0f * motorPWMFullScale);
 	// Clear the opposite direction before driving the motor.
 	if (currentSpeed > 0) {
 		ledcWrite(pinDRV8871ReversePWM, 0);
@@ -1156,6 +1198,14 @@ void updateMotorPWM() {
 		ledcWrite(pinDRV8871ForwardPWM, 0);
 		ledcWrite(pinDRV8871ReversePWM, currentSpeed < 0 ? duty : 0);
 	}
+}
+
+void updateUSBMotorOutput() {
+	const bool inhibited = usbHostActive();
+	if (inhibited == usbMotorInhibited) return;
+	usbMotorInhibited = inhibited;
+	// Refresh even at a steady speed; all motion, theme and audio state stays intact.
+	updateMotorPWM();
 }
 
 bool changeMotorPWM(uint8_t index) {
@@ -1186,7 +1236,10 @@ void updateMotorSpeed() {
 		lastMotorUpdate = now;
 		float lastSpeed = currentSpeed;
 
-		if (currentSpeed < targetSpeed) {
+		if (lightingTheme == Theme_Space) {
+			currentSpeed = spaceAnimation.motorSpeed;
+		}
+		else if (currentSpeed < targetSpeed) {
 			currentSpeed = min(currentSpeed + motorAcceleration, targetSpeed);
 		}
 		else if (currentSpeed > targetSpeed) {
@@ -1197,7 +1250,7 @@ void updateMotorSpeed() {
 			updateMotorPWM();
 		}
 
-		if (lastSpeed != 0 && currentSpeed == 0) {
+		if (lastSpeed != 0 && currentSpeed == 0 && targetSpeed == 0) {
 			SerPrintf("Motor stopped.\n");
 			initializePassengers();
 		}
@@ -1210,6 +1263,9 @@ void updateMotorSpeed() {
 			if (audioFFT != NULL && !soundIsPlaying(soundChannelMusic)) {
 				audioFFT->setEnabled(false);
 				switch (lightingTheme) {
+					case Theme_Space:
+						if (spaceAnimation.ambience) playSound(audioFileWarpAmbience);
+						break;
 					case Theme_Holidays:
 						playSound(audioFileJingle);
 						break;
@@ -1273,18 +1329,23 @@ void setMotorSpeed(float speed, bool immediate=false) {
 	speed = constrain(speed, -controlFullScale, controlFullScale);
 	speed = controlSpeedToMotorSpeed(speed);
 
-	if ((speed != 0 && targetSpeed == 0) || (speed > 0 && targetSpeed < 0) || (speed < 0 && targetSpeed > 0)) {
-		playSound(audioFileDing2);
-	}
-	else if (speed == 0 && targetSpeed != 0) {
-		playSound(audioFileDing1);
+	if (lightingTheme != Theme_Space) {
+		if ((speed != 0 && targetSpeed == 0) || (speed > 0 && targetSpeed < 0) || (speed < 0 && targetSpeed > 0)) {
+			playSound(audioFileDing2);
+		}
+		else if (speed == 0 && targetSpeed != 0) {
+			playSound(audioFileDing1);
+		}
 	}
 
 	if (speed != 0) {
 		lastTargetSpeed = speed;
 	}
 	targetSpeed = speed;
-	if (lightingTheme == Theme_Space) handleSpaceSound(spaceAnimation.command(currentSpeed, targetSpeed));
+	if (lightingTheme == Theme_Space) {
+		handleSpaceSound(spaceAnimation.command(currentSpeed, currentMotorSettings().controlSpeed(targetSpeed),
+		    minMotorSpeed, maxMotorSpeed, spaceAudioOutputLatency));
+	}
 
 	if (immediate) {
 		currentSpeed = targetSpeed;
@@ -1526,10 +1587,12 @@ void setup() {
 	initFS();
 
 	SerPrintf("Setup Audio...\n");
-	audioI2S = new AudioOutputI2S();
+	audioI2S = new AudioOutputI2SClock();
+	audioI2S->SetBuffers(audioDMABufferCount, audioDMAFramesPerBuffer * sizeof(uint32_t));
+	audioI2S->SetRate(fftSampleFrequency);
 	audioI2S->SetPinout(pin98357_BCLK, pin98357_LRC, pin98357_DIN);
 
-	mixer = new AudioOutputMixerWithStop(mixerSampleCount, audioI2S);
+	mixer = new AudioOutputMixerWithStop(mixerSampleCount, audioI2S, audioI2S);
 
 	audioGens[soundChannelSFX1] = new AudioGeneratorWAV();
 	audioOuts[soundChannelSFX1] = mixer->NewInput();
@@ -1540,7 +1603,8 @@ void setup() {
 	audioFiles[soundChannelSFX2] = new AudioFileSourceSPIFFS();
 
 	audioGens[soundChannelMusic] = new AudioGeneratorMP3();
-	audioFFT = new AudioOutputFFT(mixer->NewInput());
+	auto musicOutput = mixer->NewInput();
+	audioFFT = new AudioOutputFFT(musicOutput, musicOutput);
 	audioOuts[soundChannelMusic] = audioFFT;
 	audioFiles[soundChannelMusic] = new AudioFileSourceSPIFFS();
 
@@ -1604,6 +1668,7 @@ void checkKeyboardInput() {
 }
 
 void loop() {
+	updateUSBMotorOutput();
 	TrolleyBLE::poll(readControlState, applyControlCommand);
 	setIndicator(bluetoothReady ? (TrolleyBLE::connected() ? readyColor : connectingColor) : flashColor);
 	saveSettingsIfNeeded();
@@ -1617,6 +1682,7 @@ void loop() {
 	static uint32_t stripUpdateCount = 0;
 	if ((now - lastStripUpdate) >= stripUpdatePeriodMS()) {
 		lastStripUpdate = now;
+		audioFFT->updatePlayback();
 		updateUpperPixelAnimation();
 		updateLowerPixelAnimation();
 		updateDirectionPixels();

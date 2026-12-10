@@ -15,11 +15,4 @@ The unmodified [spiffsgen.py](vendor/spiffsgen.py) comes from [Espressif ESP-IDF
 
 Run `python3 tests/check_filesystem.py` to validate packing and read every project audio file back through the image's SPIFFS page indexes.
 
-Space's original warp effects are generated without external recordings or Python packages:
-
-```sh
-python3 tools/generate_space_audio.py
-python3 tools/generate_space_audio.py --check
-```
-
-The generator writes matching copies into `data/` and `TrolleySim/TrolleySim/Audio/`: a 1.2-second departure (0.8-second rising whine plus 0.4-second whoosh), a 0.4-second reversal whoosh, and a 0.6-second descending arrival. All are mono 16-bit PCM at 11025 Hz, matching the bells because the firmware mixer does not resample simultaneous inputs. The effects have short fades at their boundaries and peak at 65% full scale to leave headroom for bells. After adding or regenerating audio, build and upload the SPIFFS image as well as the firmware.
+Space uses the supplied `data/warp.wav`, `data/warp-ambience.mp3`, and `data/warp-out.wav`, with matching copies in `TrolleySim/TrolleySim/Audio/`. The former generated Space clips and `generate_space_audio.py` have been removed. All three replacements are mono at 11025 Hz, matching the bells because the mixer does not resample; WAVs use 16-bit PCM. Startup reaches its flash/ambience cue at 2.6 seconds. The stop ramp lasts 3 seconds while the complete approximately 4.06-second warp-out clip is allowed to finish. After replacing audio, build and upload the SPIFFS image as well as the firmware.

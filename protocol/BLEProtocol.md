@@ -93,6 +93,13 @@ selection haptics. Reverse, Stop, and Forward buttons send Speed −Default Spee
 0, and +Default Speed, respectively, disabling Auto. Default Speed starts at 5%.
 The onboard status LED is independent of the Lighting slider.
 
+While the ESP32-S3 detects an active USB host data connection, both motor PWM
+outputs stay off. This affects only physical motor power: commands, requested
+speed, the internal ramp, Auto, lights, and sound continue normally. Motor output
+resumes at the current internal speed when the bus becomes inactive. Detection
+uses TinyUSB bus connection/suspend state and does not require an open serial
+monitor; it does not detect a power-only cable or a suspended host.
+
 The upper-left Settings button appears only when the trolley connection is ready
 and opens a panel with an upper-right X close button. Disconnecting closes the panel.
 Its sliders send commands while dragged. Minimum and maximum are constrained in
@@ -196,4 +203,7 @@ catalog, Auto departure/lap/stop cycles, signed speed and center snap, true
 Lighting blackout and Volume mute, and reconnect while Auto is running.
 Also verify the six PWM frequencies, live motor calibration in both directions,
 and saved motor limits/frequency after a power cycle.
+Verify the USB motor interlock with an active computer connection and no serial
+monitor, including connection at a steady speed, reversal, PWM-frequency changes,
+disconnect, host suspend/resume, and continued LEDs/audio/Auto/BLE behavior.
 The iOS Simulator does not provide real BLE communication.

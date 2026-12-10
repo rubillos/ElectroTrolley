@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import wave
 
 root = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix="trolley-simulator-") as temporary:
@@ -72,5 +73,15 @@ music = re.findall(r'case \.\w+: "([^"\n]+\.mp3)"', (assets / "TrolleySimulation
 for name in music:
     assert (assets / "Audio" / name).is_file(), f"Missing bundled music: {name}"
     assert f'"/{name}"' in (root / "src/main.cpp").read_text(), f"Missing firmware music: {name}"
-subprocess.run(["python3", str(root / "tools/generate_space_audio.py"), "--check"], check=True)
+for name in ("warp.wav", "warp-out.wav", "warp-ambience.mp3"):
+    assert (assets / "Audio" / name).is_file(), f"Missing bundled Space audio: {name}"
+    assert f'"/{name}"' in (root / "src/main.cpp").read_text(), f"Missing firmware Space audio: {name}"
+for name in ("warp.wav", "warp-out.wav"):
+    with wave.open(str(root / "data" / name)) as audio:
+        assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (1, 2, 11025)
+        assert audio.getnframes() / audio.getframerate() >= (2.6 if name == "warp.wav" else 3)
+        if name == "warp-out.wav":
+            assert audio.getnframes() == 44786, "Update the Space reversal tail duration for the new clip"
+for name in ("warp-departure.wav", "warp-reverse.wav", "warp-arrival.wav"):
+    assert not (root / "data" / name).exists() and not (assets / "Audio" / name).exists()
 print("Simulator theme catalog and bundled artwork/audio match the firmware resources.")

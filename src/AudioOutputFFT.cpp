@@ -6,12 +6,17 @@
 #include <Arduino.h>
 #include "AudioOutputFFT.h"
 
-AudioOutputFFT::AudioOutputFFT(AudioOutput *dest) {
+AudioOutputFFT::AudioOutputFFT(AudioOutput *dest, AudioOutputTiming *clock) {
 	sink = dest;
+	timing = clock;
 	enabled = true;
 	fftCount = 0;
 	deltaThreshold = 1.0f;
 	beatHoldTime = 2;
+	hertz = fftSampleFrequency;
+	channels = 2;
+	SetGain(1);
+	reset();
 }
 
 void AudioOutputFFT::reset() {
@@ -20,7 +25,12 @@ void AudioOutputFFT::reset() {
 	writeIndex = fftOverlapCount;
 	outputReady = false;
 	energy = 0;
-	for (auto i = 0; i < fftOverlapCount; i++) {
+	latestEnergy = 0;
+	pendingHead = 0;
+	pendingCount = 0;
+	dropped = 0;
+	publishedGeneration = timing->playingAudioFrame().generation;
+	for (auto i = 0; i < fftBufferSize; i++) {
 		samples[i] = 0.0f;
 	}
 	for (auto i = 0; i < fftBandCount; i++) {
@@ -39,9 +49,10 @@ AudioOutputFFT::~AudioOutputFFT() {
 }
 
 bool AudioOutputFFT::SetRate(int hz) {
+	if (hz <= 0 || hz > 65535) return false;
 	if (fft != NULL && hz == hertz) {
 		// Serial.printf("AudioOutputFFT::SetRate(%d) - already allocated\n", hz);
-		return true;
+		return sink->SetRate(hz);
 	} 
 	else {
 		if (fft) {
@@ -85,9 +96,13 @@ bool AudioOutputFFT::ConsumeSample(int16_t sample[2]) {
 					vImag[i] = 0.0f;
 					sumSquares += vReal[i] * vReal[i];
 				}
-				const float rms = min(1.0f, sqrtf(sumSquares / fftBufferSize) / 32768.0f * 5.0f);
-				energy = outputReady ? max(energy, rms) : rms;
-				readIndex = (readIndex + fftSampleCount) % fftBufferSize;
+				AnalysisFrame frame{};
+				const auto next = timing->nextAudioFrame();
+				frame.generation = next.generation;
+				// The last accepted PCM frame is next-1. Associate the trailing
+				// 512-sample window with its center, not its final sample.
+				frame.frame = next.frame - 1 - fftBufferSize / 2;
+				frame.energy = min(1.0f, sqrtf(sumSquares / fftBufferSize) / 32768.0f * 5.0f);
 				
 				fft->windowing(FFT_WIN_TYP_HAMMING, FFT_FORWARD, true);
 				fft->compute(FFT_FORWARD);
@@ -99,18 +114,15 @@ bool AudioOutputFFT::ConsumeSample(int16_t sample[2]) {
 						binMax = max(binMax, vReal[j]);
 					}
 					binMax *= fftScaleFactor;
-					results[i] = outputReady ? max(binMax, results[i]) : binMax;
+					frame.spectrum[i] = binMax;
 				}
 				for (auto i = 0; i < fftBandCount; i++) {
-					if (!outputReady) {
-						beats[i] = false;
-					}
-					float value = results[i];
+					float value = frame.spectrum[i];
 					if (beatHold[i] == 0) {
 						float delta = value - lastResults[i];
 						if (delta > deltaThreshold) {
 							beatHold[i] = beatHoldTime;
-							beats[i] = true;
+							frame.beats[i] = true;
 						}
 					}
 					else {
@@ -118,9 +130,18 @@ bool AudioOutputFFT::ConsumeSample(int16_t sample[2]) {
 					}
 					lastResults[i] = value;
 				}
-				outputReady = true;
+				// Bounded memory even if LED consumption is stalled. Dropping
+				// an old entry never publishes a future beat early.
+				if (pendingCount == fftPendingFrameCount) {
+					pendingHead = (pendingHead + 1) % fftPendingFrameCount;
+					--pendingCount;
+					++dropped;
+				}
+				pending[(pendingHead + pendingCount) % fftPendingFrameCount] = frame;
+				++pendingCount;
 				fftCount++;
 			}
+			readIndex = (readIndex + fftSampleCount) % fftBufferSize;
 			bufferCount = 0;
 		}
 		return true;
@@ -142,7 +163,47 @@ bool AudioOutputFFT::fftReady() {
 	return result;
 }
 
+void AudioOutputFFT::updatePlayback() {
+	const auto playing = timing->playingAudioFrame();
+	outputReady = false;
+	for (auto& beat : beats) beat = false;
+	if (!playing.running || publishedGeneration != playing.generation) {
+		for (auto& result : results) result = 0;
+		energy = latestEnergy = 0;
+		publishedGeneration = playing.generation;
+	}
+	if (!playing.running) {
+		pendingCount = 0;
+		return;
+	}
+	energy = latestEnergy;
+	while (pendingCount != 0) {
+		const auto& frame = pending[pendingHead];
+		if (frame.generation == playing.generation) {
+			if (int32_t(playing.frame - frame.frame) < 0) break;
+			for (unsigned i = 0; i < fftBandCount; ++i) {
+				results[i] = frame.spectrum[i];
+				beats[i] = beats[i] || frame.beats[i];
+			}
+			// Preserve an attack if two frames became due between LED ticks,
+			// but return to the newest frame's level on the following tick.
+			energy = outputReady ? max(energy, frame.energy) : frame.energy;
+			latestEnergy = frame.energy;
+			outputReady = true;
+		}
+		pendingHead = (pendingHead + 1) % fftPendingFrameCount;
+		--pendingCount;
+	}
+}
+
+void AudioOutputFFT::setEnabled(bool enable) {
+	if (enabled == enable) return;
+	enabled = enable;
+	reset();
+}
+
 bool AudioOutputFFT::stop() {
+	reset();
 	return sink->stop();
 }
 

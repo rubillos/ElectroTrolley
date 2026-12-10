@@ -2,76 +2,135 @@
 
 #include "WinterBells.h"
 
-// Timed warp effects, independent of audio playback, motor control and Lighting.
+// Space's timed sound cues, PWM ramp, and normalized RGBW animation.
 // Keep TrolleySim/SpaceAnimation.swift in agreement with this model.
 namespace Space {
 
 using Color = WinterBells::Color;
 using WinterBells::mix;
 enum class Phase { idle, charging, jump, cruise, arrival };
-enum class Sound { none, departure, reverse, arrival, cancel };
+enum class Sound { none, departure, ambience, arrival, cancel };
+constexpr float chargeSeconds = 2.6f;
+constexpr float stopSeconds = 3.0f;
+constexpr float arrivalClipSeconds = 44786.0f / 11025;
 
 struct Animation {
     Phase phase = Phase::idle;
-    float time = 0, age = 0, chargeDuration = 0.8f, travel = 0;
-    float speedRatio = 0, stopSpeed = 1, fade = 0;
-    int direction = 0, requestedDirection = 0;
+    float time = 0, age = 0, travel = 0, outputLatency = 0;
+    float motorSpeed = 0, requested = 0, target = 0;
+    float rampStart = 0, rampAge = 0, rampSeconds = chargeSeconds;
+    float speedRatio = 0, fade = 0;
+    int direction = 0;
+    bool ambience = false;
 
     static int sign(float value) { return (value > 0) - (value < 0); }
 
-    void reset(float speed = 0, float target = 0) {
+    static float boostedControl(float control) {
+        return sign(control) * std::min(70.0f, std::fabs(control) * 3);
+    }
+    static float boostedPWM(float control, float minimum, float maximum) {
+        const float boosted = boostedControl(control);
+        return boosted == 0 ? 0 : sign(boosted) * (minimum + std::fabs(boosted) / 100 * (maximum - minimum));
+    }
+    float audibleAge() const { return std::max(0.0f, age - outputLatency); }
+
+    void reset(float speed = 0, float control = 0, float minimum = 30, float maximum = 75, float latency = 0) {
         *this = Animation{};
+        motorSpeed = speed;
+        requested = control;
+        target = boostedPWM(control, minimum, maximum);
+        outputLatency = std::max(0.0f, latency);
+        rampStart = speed;
         direction = sign(speed);
-        requestedDirection = sign(target);
         speedRatio = std::clamp(std::fabs(speed) / 75, 0.0f, 1.0f);
-        stopSpeed = std::max(0.001f, std::fabs(speed));
         fade = speed != 0 ? 1 : 0;
-        phase = speed == 0 ? Phase::idle : target == 0 ? Phase::arrival : Phase::cruise;
+        phase = speed == 0 ? Phase::idle : control == 0 ? Phase::arrival : Phase::cruise;
+        ambience = phase == Phase::cruise;
     }
 
-    // Commands interrupt effects immediately. Launches wait for actual ramped
-    // motion in the requested direction, including reversals that skip zero.
-    Sound command(float speed, float target) {
-        const int next = sign(target), previous = requestedDirection;
-        requestedDirection = next;
-        if (next == 0) {
-            if (previous == 0) return Sound::none;
-            phase = speed == 0 ? Phase::idle : Phase::arrival;
-            if (speed == 0) direction = 0;
-            stopSpeed = std::max(0.001f, std::fabs(speed));
-            fade = speed == 0 ? 0 : 1;
-            return speed == 0 ? Sound::cancel : Sound::arrival;
+    Sound depart() {
+        phase = Phase::charging;
+        age = rampAge = 0;
+        rampStart = motorSpeed;
+        rampSeconds = chargeSeconds;
+        ambience = false;
+        return Sound::departure;
+    }
+
+    Sound arrive() {
+        phase = Phase::arrival;
+        age = 0;
+        rampStart = motorSpeed;
+        ambience = false;
+        return Sound::arrival;
+    }
+
+    Sound command(float speed, float control, float minimum = 30, float maximum = 75, float latency = 0) {
+        const float previous = requested;
+        motorSpeed = speed;
+        requested = std::clamp(control, -100.0f, 100.0f);
+        const float nextTarget = boostedPWM(requested, minimum, maximum);
+        const bool changed = nextTarget != target;
+        target = nextTarget;
+        outputLatency = std::max(0.0f, latency);
+        if (requested == 0) {
+            if (phase == Phase::arrival || (previous == 0 && speed == 0)) return Sound::none;
+            return arrive();
         }
-        if ((speed * target < 0 && previous != next) || phase == Phase::arrival) {
-            phase = speed == 0 ? Phase::idle : Phase::cruise;
-            return Sound::cancel;
+        if (phase == Phase::arrival) {
+            // A reversal finishes warp-out before launching in the new
+            // direction. A manual command back in the current direction can
+            // interrupt it with a fresh departure, without a PWM discontinuity.
+            if (speed * requested <= 0) return Sound::none;
+            return depart();
+        }
+        if (speed * requested < 0 || previous * requested < 0) return arrive();
+        if (previous == 0 || phase == Phase::idle) return depart();
+        if (changed && phase == Phase::charging) {
+            rampStart = motorSpeed;
+            rampAge = 0;
+            rampSeconds = std::max(0.001f, chargeSeconds - audibleAge());
         }
         return Sound::none;
     }
 
-    Sound advance(float delta, float speed) {
+    Sound advance(float delta) {
         const float dt = std::clamp(delta, 0.0f, 0.1f);
-        time += dt;
-        speedRatio = std::clamp(std::fabs(speed) / 75, 0.0f, 1.0f);
-        fade = requestedDirection == 0 ? std::clamp(std::fabs(speed) / stopSpeed, 0.0f, 1.0f) : 1;
-        const int actual = sign(speed);
+        time = std::fmod(time + dt, 6.28318530718f / 1.1f);
+        const float previousAudioAge = audibleAge();
+        age += dt;
         Sound sound = Sound::none;
-        if (requestedDirection == 0) {
-            phase = actual == 0 ? Phase::idle : Phase::arrival;
-            if (actual == 0) direction = 0;
-        } else if (actual != 0 && actual == requestedDirection && actual != direction) {
-            chargeDuration = direction == 0 ? 0.8f : 0;
-            sound = direction == 0 ? Sound::departure : Sound::reverse;
-            age = 0;
-            phase = chargeDuration > 0 ? Phase::charging : Phase::jump;
-        } else {
-            age += dt;
-            if (phase == Phase::charging || phase == Phase::jump) {
-                phase = age + 0.00001f < chargeDuration ? Phase::charging
-                    : age + 0.00001f < chargeDuration + 0.4f ? Phase::jump : Phase::cruise;
+        if (phase == Phase::charging || phase == Phase::jump) {
+            if (phase == Phase::charging) {
+                rampAge += audibleAge() - previousAudioAge;
+                const float progress = std::clamp(rampAge / rampSeconds, 0.0f, 1.0f);
+                motorSpeed = rampStart + (target - rampStart) * progress;
+                if (rampAge + 0.00001f >= rampSeconds) motorSpeed = target;
+            } else {
+                motorSpeed += std::clamp(target - motorSpeed, -50 * dt, 50 * dt);
             }
+            // Queue ambience early enough that it reaches the speaker at the
+            // compensated flash, while the tail of warp.wav keeps playing.
+            if (!ambience && age + 0.00001f >= chargeSeconds) {
+                ambience = true;
+                sound = Sound::ambience;
+            }
+            phase = audibleAge() + 0.00001f < chargeSeconds ? Phase::charging
+                : audibleAge() + 0.00001f < chargeSeconds + 0.4f ? Phase::jump : Phase::cruise;
+        } else if (phase == Phase::arrival) {
+            motorSpeed = rampStart * (1 - std::clamp(audibleAge() / stopSeconds, 0.0f, 1.0f));
+            if (audibleAge() + 0.00001f >= stopSeconds) motorSpeed = 0;
+            if (motorSpeed == 0 && requested == 0) phase = Phase::idle;
+            else if (motorSpeed == 0 && audibleAge() + 0.00001f >= arrivalClipSeconds) sound = depart();
+        } else if (phase == Phase::cruise) {
+            motorSpeed += std::clamp(target - motorSpeed, -50 * dt, 50 * dt);
+        } else {
+            motorSpeed = 0;
         }
-        if (actual != 0) direction = actual;
+        speedRatio = std::clamp(std::fabs(motorSpeed) / 75, 0.0f, 1.0f);
+        fade = phase == Phase::arrival ? std::clamp(1 - audibleAge() / stopSeconds, 0.0f, 1.0f)
+            : motorSpeed == 0 ? 0 : 1;
+        direction = sign(motorSpeed);
         // Positive motion leads at the front/left: stars stream to the rear/right.
         travel = std::fmod(travel + dt * 24 * speedRatio * direction, 16.0f);
         return sound;
@@ -83,22 +142,31 @@ struct Animation {
         return mix({0.08f, 0.02f, 0.28f, 0}, {0.65f, 0.8f, 1, 0.15f}, star);
     }
 
+    float impactFlash() const {
+        if (phase != Phase::jump) return 0;
+        // The audio impact starts at chargeSeconds. Hold through its attack
+        // and at least one 30 Hz simulator frame, then smoothly fade the flash.
+        const float t = std::clamp((audibleAge() - chargeSeconds - 0.05f) / 0.35f, 0.0f, 1.0f);
+        return 1 - t * t * (3 - 2 * t);
+    }
+
     Color upper(unsigned index) const {
         const Color rest = idle(index), ice{0.65f, 0.85f, 1, 0.2f};
         const float distance = std::fabs(float(index) - 7.5f);
-        if (phase == Phase::idle) return rest;
+        if (phase == Phase::idle || (phase == Phase::charging && age < outputLatency)) return rest;
         if (phase == Phase::charging) {
-            const float progress = std::clamp(age / chargeDuration, 0.0f, 1.0f);
-            const float pulse = std::pow(std::max(0.0f, std::cos(distance * 0.8f + age * 24)), 10);
+            const float progress = std::clamp(audibleAge() / chargeSeconds, 0.0f, 1.0f);
+            const float pulse = std::pow(std::max(0.0f, std::cos(distance * 0.8f + audibleAge() * 24)), 10);
             return mix(mix(rest, {1, 0.015f, 0.01f, 0}, 0.25f + 0.65f * progress),
                        {1, 0.35f, 0.12f, 0.1f}, pulse * (0.2f + 0.4f * progress));
         }
         if (phase == Phase::jump) {
-            const float progress = std::clamp((age - chargeDuration) / 0.4f, 0.0f, 1.0f);
+            const float progress = std::clamp((audibleAge() - chargeSeconds) / 0.4f, 0.0f, 1.0f);
             const float radius = progress * 9;
             const float pulse = std::max(0.0f, 1 - std::fabs(distance - radius) / 1.8f);
             const float wake = distance < radius ? std::max(0.0f, 1 - (radius - distance) / 4) : 0;
-            return mix(mix(rest, {0.05f, 0.3f, 1, 0}, wake * 0.8f), ice, pulse);
+            const Color warp = mix(mix(rest, {0.05f, 0.3f, 1, 0}, wake * 0.8f), ice, pulse);
+            return mix(warp, {1, 1, 1, 1}, impactFlash());
         }
         Color color = rest;
         constexpr float stars[] = {0.6f, 6.2f, 11.5f};
@@ -118,11 +186,10 @@ struct Animation {
     Color lower(unsigned /*index*/) const {
         const Color warm{0, 0, 0, 0.65f}, cool{0.28f, 0.48f, 0.75f, 0.45f};
         if (phase == Phase::idle) return warm;
-        if (phase == Phase::charging) return {0, 0, 0, 0.55f - 0.3f * age / chargeDuration};
+        if (phase == Phase::charging && age < outputLatency) return warm;
+        if (phase == Phase::charging) return {0, 0, 0, 0.55f - 0.3f * audibleAge() / chargeSeconds};
         if (phase == Phase::jump) {
-            const float progress = std::clamp((age - chargeDuration) / 0.4f, 0.0f, 1.0f);
-            return mix(mix({0, 0, 0, 0.25f}, cool, progress), {0.8f, 0.9f, 1, 0.6f},
-                       std::sin(progress * 3.14159265f) * 0.9f);
+            return mix(cool, {1, 1, 1, 1}, impactFlash());
         }
         return mix(warm, cool, fade);
     }

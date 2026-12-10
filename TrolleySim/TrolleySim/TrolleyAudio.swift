@@ -26,7 +26,7 @@ final class TrolleyAudio {
             effect?.stop(); effect = nil
             effectRevision = trolley.effectRevision
         }
-        let desired = trolley.moving ? trolley.theme.music : nil
+        let desired = trolley.musicTrack
         if desired != musicName {
             music?.stop()
             music = nil; musicName = desired

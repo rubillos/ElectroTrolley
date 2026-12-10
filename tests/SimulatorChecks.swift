@@ -184,83 +184,114 @@ import Foundation
             }
         }
 
-        // Space events follow ramped motion, leave the selected speed alone,
-        // and cancel queued/playing effects on Stop, reversal or theme changes.
+        // Space uses the selected control speed for reporting, while its
+        // actual motor ramps to triple that selection, capped at 70% control.
         let ship = TrolleySimulation(defaults: nil)
         ship.set(.theme, to: SimulatorTheme.space.rawValue)
-        precondition(ship.theme.music == nil && ship.takeSounds().isEmpty)
-        ship.set(.speed, to: 50)
-        precondition(ship.takeSounds() == ["ding-2.wav"])
-        ship.advance(by: 0.02)
-        precondition(ship.takeSounds() == ["warp-departure.wav"] && ship.motorSpeed == 1)
-        let charging = ship.lights.upper
-        let launchRevision = ship.effectRevision
-        ship.set(.speed, to: 60)
-        precondition(ship.takeSounds().isEmpty && ship.effectRevision == launchRevision)
-        advance(ship, seconds: 1.4)
-        precondition(ship.motorSpeed == 57 && ship.speed == 60 && ship.takeSounds().isEmpty)
-        precondition(ship.lights.upper != charging)
+        ship.set(.lighting, to: 100)
+        ship.set(.volume, to: 0)
+        precondition(ship.theme.music == "warp-ambience.mp3" && ship.musicTrack == nil)
+        ship.set(.speed, to: 5)
+        precondition(ship.takeSounds() == ["warp.wav"] && ship.motorSpeed == 0)
+        for _ in 0..<13 { ship.advance(by: 0.1) }
+        precondition(abs(ship.motorSpeed - 18.375) < 0.001 && ship.speed == 5 && ship.musicTrack == nil)
+        for _ in 0..<13 { ship.advance(by: 0.1) }
+        precondition(ship.motorSpeed == 36.75 && ship.speed == 5 && ship.musicTrack == "warp-ambience.mp3")
+        precondition(ship.masterGain == 0 && ship.takeSounds().isEmpty)
+        precondition((ship.lights.upper + ship.lights.lower).allSatisfy { $0 == .rgbwWhite })
         precondition(ship.lights.front.whiteChannel > 0 && ship.lights.rear.red > 0)
-        ship.set(.speed, to: -50)
-        precondition(ship.takeSounds() == ["ding-2.wav"] && ship.effectRevision > launchRevision)
-        var reverseSounds: [String] = []
-        while ship.motorSpeed >= 0 {
-            ship.advance(by: 0.01)
-            reverseSounds += ship.takeSounds()
+        ship.set(.lighting, to: 50)
+        precondition((ship.lights.upper + ship.lights.lower).allSatisfy { $0 == LampColor.rgbwWhite.lit(at: 50) })
+        ship.set(.lighting, to: 0)
+        precondition((ship.lights.upper + ship.lights.lower + [ship.lights.front, ship.lights.rear]).allSatisfy { $0 == .black })
+        ship.set(.lighting, to: 100)
+        ship.advance(by: 0.04)
+        precondition((ship.lights.upper + ship.lights.lower).allSatisfy { $0 == .rgbwWhite })
+        var previousWhite = 1.0
+        for _ in 0..<3 {
+            ship.advance(by: 0.1)
+            precondition(ship.lights.lower[0].whiteChannel < previousWhite)
+            previousWhite = ship.lights.lower[0].whiteChannel
         }
-        precondition(reverseSounds == ["warp-reverse.wav"])
-        ship.set(.speed, to: 0)
-        precondition(ship.takeSounds() == ["ding-1.wav", "warp-arrival.wav"])
-        advance(ship, seconds: 0.2)
-        precondition(!ship.moving && ship.boardingRemaining > 0)
+        ship.advance(by: 0.06)
+        precondition(ship.lights.lower[0] == LampColor(0.28, 0.48, 0.75, white: 0.45).lit(at: 100))
+        let revision = ship.effectRevision
         ship.set(.speed, to: 50)
-        ship.advance(by: 0.01) // Leave the departure queued, then interrupt it.
+        ship.advance(by: 0.1)
+        precondition(ship.motorSpeed == 41.75 && ship.effectRevision == revision)
+        advance(ship, seconds: 1)
+        precondition(ship.motorSpeed == 61.5 && ship.speed == 50 && ship.takeSounds().isEmpty)
         ship.set(.speed, to: 0)
-        precondition(ship.takeSounds() == ["ding-2.wav", "ding-1.wav", "warp-arrival.wav"])
-        advance(ship, seconds: 0.2)
-        ship.set(.speed, to: 50)
-        ship.advance(by: 0.01)
+        precondition(ship.takeSounds() == ["warp-out.wav"] && ship.musicTrack == nil)
+        let outRevision = ship.effectRevision
+        for _ in 0..<15 { ship.advance(by: 0.1) }
+        precondition(abs(ship.motorSpeed - 30.75) < 0.001)
+        ship.set(.speed, to: 0)
+        precondition(ship.takeSounds().isEmpty && ship.effectRevision == outRevision)
+        for _ in 0..<15 { ship.advance(by: 0.1) }
+        precondition(!ship.moving && ship.boardingRemaining == 5)
+        ship.advance(by: 0.1)
+        precondition(ship.effectRevision == outRevision && ship.takeSounds().isEmpty) // Let warp-out's tail finish.
+
+        ship.set(.speed, to: 5)
+        ship.advance(by: 0.1)
+        ship.set(.speed, to: 0) // Interrupt startup, even before its queued sound is taken.
+        precondition(ship.takeSounds() == ["warp-out.wav"] && ship.musicTrack == nil)
+        advance(ship, seconds: 3.2)
+        ship.set(.speed, to: 5)
+        advance(ship, seconds: 3)
+        _ = ship.takeSounds()
+        ship.set(.speed, to: -5)
+        precondition(ship.takeSounds() == ["warp-out.wav"] && ship.musicTrack == nil)
+        advance(ship, seconds: 3)
+        precondition(!ship.moving && ship.boardingRemaining == 0)
+        advance(ship, seconds: 1.1)
+        precondition(ship.takeSounds().filter { $0 != "ding-3.wav" } == ["warp.wav"])
+        advance(ship, seconds: 2.7)
+        precondition(ship.motorSpeed == -36.75 && ship.speed == -5 && ship.musicTrack == "warp-ambience.mp3")
         let beforeThemeChange = ship.effectRevision
         ship.set(.theme, to: SimulatorTheme.basic.rawValue)
-        precondition(ship.effectRevision > beforeThemeChange && !ship.takeSounds().contains("warp-departure.wav"))
+        precondition(ship.effectRevision > beforeThemeChange && ship.musicTrack == nil)
         ship.set(.theme, to: SimulatorTheme.space.rawValue)
-        advance(ship, seconds: 0.2)
-        precondition(ship.takeSounds().isEmpty) // Selecting Space while moving adopts cruise.
-        ship.set(.volume, to: 0)
-        let muted = ship.lights.upper
-        advance(ship, seconds: 0.2)
-        precondition(ship.masterGain == 0 && ship.lights.upper != muted)
-        ship.set(.lighting, to: 0)
-        advance(ship, seconds: 0.1)
-        precondition((ship.lights.upper + ship.lights.lower + [ship.lights.front, ship.lights.rear]).allSatisfy { $0 == .black })
+        precondition(ship.musicTrack == "warp-ambience.mp3" && ship.takeSounds().allSatisfy { $0 == "ding-3.wav" })
 
         let autoShip = TrolleySimulation(defaults: nil)
         autoShip.set(.theme, to: SimulatorTheme.space.rawValue)
         autoShip.set(.auto, to: 1)
         var departures = 0, arrivals = 0
-        for _ in 0..<9000 {
+        for _ in 0..<12000 {
             autoShip.advance(by: 1.0 / 30)
             let sounds = autoShip.takeSounds()
-            departures += sounds.filter { $0 == "warp-departure.wav" }.count
-            arrivals += sounds.filter { $0 == "warp-arrival.wav" }.count
-            precondition(!sounds.contains("warp-reverse.wav"))
+            precondition(!sounds.contains("ding-1.wav") && !sounds.contains("ding-2.wav"))
+            departures += sounds.filter { $0 == "warp.wav" }.count
+            arrivals += sounds.filter { $0 == "warp-out.wav" }.count
+            precondition(abs(autoShip.motorSpeed) <= 61.50001)
             if departures == 3 { break }
         }
         precondition(departures == 3 && arrivals == 2)
+
+        let manualShip = TrolleySimulation(defaults: nil)
+        manualShip.set(.theme, to: SimulatorTheme.space.rawValue)
+        manualShip.set(.speed, to: 100)
+        advance(manualShip, seconds: 25)
+        let spaceSounds = manualShip.takeSounds()
+        precondition(spaceSounds.contains("warp.wav") && spaceSounds.contains("ding-3.wav"))
+        precondition(!spaceSounds.contains("ding-1.wav") && !spaceSounds.contains("ding-2.wav"))
 
         var warp = SpaceAnimation()
         let spaceFrames = try String(contentsOfFile: CommandLine.arguments[4], encoding: .utf8)
         for (frame, line) in spaceFrames.split(separator: "\n").enumerated() {
             let values = line.split(separator: " ").map { Double($0)! }
-            precondition(values.count == 168)
-            if values[0] != 0 { warp.reset(speed: values[2], target: values[3]) }
-            let commandSound = values[1] != 0 ? warp.command(speed: values[2], target: values[3]) : .none
-            precondition(commandSound.rawValue == Int(values[4]), "Space command event differs from firmware")
-            let sound = warp.advance(by: 0.01, speed: values[5])
-            precondition(sound.rawValue == Int(values[6]) && warp.phase.rawValue == Int(values[7]), "Space phase/event differs from firmware")
+            precondition(values.count == 171)
+            if values[0] != 0 { warp.reset(speed: values[2], control: values[3], minimum: values[4], maximum: values[5]) }
+            let commandSound = values[1] != 0 ? warp.command(speed: values[2], control: values[3], minimum: values[4], maximum: values[5]) : .none
+            precondition(commandSound.rawValue == Int(values[6]), "Space command event differs from firmware")
+            let sound = warp.advance(by: 0.01)
+            precondition(sound.rawValue == Int(values[7]) && warp.phase.rawValue == Int(values[8]), "Space phase/event differs from firmware at frame \(frame)")
+            precondition(abs(warp.motorSpeed - values[9]) < 0.002 && warp.ambience == (values[10] != 0), "Space motor/ambience differs from firmware at frame \(frame)")
             let colors = (0..<16).map { warp.upper($0) } + (0..<24).map { warp.lower($0) }
             let channels = colors.flatMap { [$0.red, $0.green, $0.blue, $0.whiteChannel] }
-            for (channel, pair) in zip(channels, values.dropFirst(8)).enumerated() {
+            for (channel, pair) in zip(channels, values.dropFirst(11)).enumerated() {
                 precondition(abs(pair.0 - pair.1) < 0.002,
                              "Space frame \(frame), channel \(channel): Swift \(pair.0), C++ \(pair.1)")
             }
