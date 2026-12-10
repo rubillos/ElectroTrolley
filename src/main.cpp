@@ -154,6 +154,7 @@ enum AudioFileEnum {
 	audioFileWarpDeparture,
 	audioFileWarpArrival,
 	audioFileWarpAmbience,
+	audioFileWarpFlip,
 
 	audioFileCount
 };
@@ -181,6 +182,7 @@ AudioFileRec audioFilesList[audioFileCount] = {
 	{ "/warp.wav", soundChannelSFX2 },
 	{ "/warp-out.wav", soundChannelSFX2 },
 	{ "/warp-ambience.mp3", soundChannelMusic },
+	{ "/warp-flip.wav", soundChannelSFX2 },
 };
 
 constexpr uint32_t mixerSampleCount = 64;
@@ -280,6 +282,7 @@ HolidayAnimations::NorthernLights northernLights;
 Space::Animation spaceAnimation;
 uint32_t spaceLastFrame = 0;
 uint32_t musicThemeLastFrame = 0;
+void updateMotorPWM();
 
 void handleSpaceSound(Space::Sound sound) {
 	switch (sound) {
@@ -296,6 +299,15 @@ void handleSpaceSound(Space::Sound sound) {
 			// ends as warp-out reaches the speaker.
 			playSound(audioFileWarpArrival);
 			stopSound(soundChannelMusic);
+			break;
+		case Space::Sound::reverse:
+			playSound(audioFileWarpFlip);
+			// Preserve cruise ambience; an interrupted launch/stop may need
+			// it started, but reversing an existing cruise must not restart it.
+			if (!soundIsPlaying(soundChannelMusic)) {
+				audioFFT->setEnabled(false);
+				playSound(audioFileWarpAmbience);
+			}
 			break;
 		case Space::Sound::cancel:
 			stopSound(soundChannelSFX2);
@@ -596,6 +608,11 @@ void updateDirectionPixels(bool forward = currentSpeed > 0, bool reverse = curre
 	TrolleyPixel frontColor, rearColor;
 	if (bluetoothReady) {
 		switch (lightingTheme) {
+			case Theme_SugarPlum: {
+				frontColor = forward ? colorForward : colorPurple;
+				rearColor = reverse ? colorForward : colorPurple;
+				break;
+			}
 			case Theme_Emergency: {
 				uint32_t time = millis();
 				frontColor = forward ? colorForward : colorStopped;
@@ -845,6 +862,15 @@ TrolleyPixel musicThemePixel(WinterBells::Color color) {
 	                 lroundf(color.b * 255), lroundf(color.w * 255));
 }
 
+TrolleyPixel sugarPlumPixel(WinterBells::Color color, float pulse) {
+	auto pixel = correctedPixel(musicThemePixel(color));
+	// Keep the steady lighting at its normal gamma-corrected level, but
+	// raise a twinkle's peak from ledBrightness to the full 255 output.
+	const float gain = 1 + (255.0f / ledBrightness - 1) * std::clamp(pulse, 0.0f, 1.0f);
+	for (auto& value : pixel.col) value = clamp8(lroundf(value * gain), 0, 255);
+	return pixel;
+}
+
 void updateUpperPixelAnimation() {
 	static float pixelIndex = 0;
 
@@ -887,7 +913,9 @@ void updateUpperPixelAnimation() {
 			for (unsigned i = 0; i < topStripPixelCount; ++i) {
 				const auto color = lightingTheme == Theme_WinterBells ? winterBells.upper(i)
 					: lightingTheme == Theme_SugarPlum ? sugarPlum.upper(i) : northernLights.upper(i);
-				setPixel(musicThemePixel(color), topStripStartIndex + i);
+				const auto pixel = lightingTheme == Theme_SugarPlum
+					? sugarPlumPixel(color, sugarPlum.upperPulse(i)) : musicThemePixel(color);
+				setPixel(pixel, topStripStartIndex + i);
 			}
 			drawSpeed = false;
 			break;
@@ -999,8 +1027,15 @@ void updateUpperPixelAnimation() {
 		}
 		case Theme_Space: {
 			const uint32_t now = millis();
+			const bool wasCharging = spaceAnimation.phase == Space::Phase::charging;
 			handleSpaceSound(spaceAnimation.advance(float(now - spaceLastFrame) / 1000));
 			spaceLastFrame = now;
+			if (wasCharging && spaceAnimation.phase == Space::Phase::jump) {
+				// Apply the warp jump on the flash frame instead of waiting
+				// for the next regular 30 Hz motor update.
+				currentSpeed = spaceAnimation.motorSpeed;
+				updateMotorPWM();
+			}
 			for (unsigned i = 0; i < topStripPixelCount; ++i) {
 				setPixel(musicThemePixel(spaceAnimation.upper(i)), topStripStartIndex + i);
 			}
@@ -1079,7 +1114,9 @@ void updateLowerPixelAnimation() {
 			for (unsigned i = 0; i < bottomStripPixelCount; ++i) {
 				const auto color = lightingTheme == Theme_WinterBells ? winterBells.lower(i)
 					: lightingTheme == Theme_SugarPlum ? sugarPlum.lower(i) : northernLights.lower(i);
-				setLowerPixels(musicThemePixel(color), i, 1);
+				const auto pixel = lightingTheme == Theme_SugarPlum
+					? sugarPlumPixel(color, sugarPlum.lowerPulse(i)) : musicThemePixel(color);
+				setLowerPixels(pixel, i, 1);
 			}
 			break;
 		}
@@ -1258,7 +1295,7 @@ void updateMotorSpeed() {
 			SerPrintf("Motor started.\n");
 		}
 
-		if (currentSpeed != 0) {
+		if (currentSpeed != 0 || (lightingTheme == Theme_Space && spaceAnimation.ambience && targetSpeed != 0)) {
 			const float musicVolume = lightingTheme == Theme_Storm ? 0.2f : 1.0f;
 			if (audioFFT != NULL && !soundIsPlaying(soundChannelMusic)) {
 				audioFFT->setEnabled(false);

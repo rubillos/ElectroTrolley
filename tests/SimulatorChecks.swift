@@ -129,6 +129,9 @@ import Foundation
             precondition(holiday.lights.upper != quiet.upper && holiday.lights.lower != quiet.lower)
             precondition(holiday.musicGain == 0 && holiday.moving)
             precondition(holiday.lights.front.whiteChannel > 0 && holiday.lights.rear.red > 0)
+            if theme == .sugarPlum {
+                precondition(holiday.lights.rear == LampColor(128.0 / 255, 0, 1).lit(at: holiday.lighting))
+            } else { precondition(holiday.lights.rear.blue == 0) }
             holiday.set(.lighting, to: 0)
             holiday.advance(by: 0.1, energy: 1)
             precondition((holiday.lights.upper + holiday.lights.lower + [holiday.lights.front, holiday.lights.rear])
@@ -151,6 +154,123 @@ import Foundation
                 precondition(holiday.lights.upper != idleAurora)
             }
         }
+
+        // Full-strength twinkle heads remain visible for soft and loud attacks,
+        // with localized white passenger accents and the normal fading tail.
+        let plum = LampColor(0.36, 0.025, 0.5)
+        let lavender = LampColor(0.45, 0.28, 0.65, white: 0.18)
+        var breathing = SugarPlumAnimation()
+        var previousBreathBlue = plum.blue
+        var fullyOnFrames = 0
+        for frame in 0...160 {
+            if frame != 0 { breathing.advance(by: 0.05, moving: false, stoppingFade: 1, sourceEnergy: 1) }
+            let color = breathing.upper(0)
+            precondition((0..<16).allSatisfy { breathing.upper($0) == color && breathing.upperPulse($0) == 0 })
+            precondition((0..<24).allSatisfy { breathing.lower($0) == lavender && breathing.lowerPulse($0) == 0 })
+            let cycleFrame = frame % 80
+            let gain: Double? = cycleFrame <= 60 ? 1 : cycleFrame == 65 || cycleFrame == 75 ? 0.5 : cycleFrame == 70 ? 0 : nil
+            if let gain {
+                precondition(abs(color.red - plum.red * gain) < 0.00001 && abs(color.green - plum.green * gain) < 0.00001
+                    && abs(color.blue - plum.blue * gain) < 0.00001 && color.whiteChannel == 0)
+            }
+            if cycleFrame <= 60 { fullyOnFrames += 1 }
+            if cycleFrame > 60 && cycleFrame <= 70 { precondition(color.blue <= previousBreathBlue + 0.00001) }
+            if cycleFrame > 70 || (cycleFrame == 0 && frame != 0) { precondition(color.blue >= previousBreathBlue - 0.00001) }
+            previousBreathBlue = color.blue
+        }
+        precondition(fullyOnFrames >= 120)
+        for _ in 0..<70 { breathing.advance(by: 0.05, moving: false, stoppingFade: 1, sourceEnergy: 1) }
+        precondition(abs(breathing.upper(0).blue) < 0.00001)
+        breathing.advance(by: 0.05, moving: true, stoppingFade: 1, sourceEnergy: 0)
+        precondition(breathing.upper(0) == plum)
+        breathing.advance(by: 0, moving: false, stoppingFade: 1, sourceEnergy: 1)
+        precondition(breathing.upper(0) == plum)
+        var clampedBreath = SugarPlumAnimation(), referenceBreath = SugarPlumAnimation()
+        clampedBreath.advance(by: -1, moving: false, stoppingFade: 1, sourceEnergy: 1)
+        precondition(clampedBreath.upper(0) == plum)
+        for _ in 0..<30 {
+            clampedBreath.advance(by: 0.1, moving: false, stoppingFade: 1, sourceEnergy: 1)
+            referenceBreath.advance(by: 0.1, moving: false, stoppingFade: 1, sourceEnergy: 1)
+        }
+        clampedBreath.advance(by: 10, moving: false, stoppingFade: 1, sourceEnergy: 1)
+        referenceBreath.advance(by: 0.1, moving: false, stoppingFade: 1, sourceEnergy: 1)
+        precondition(clampedBreath.upper(0) == referenceBreath.upper(0))
+
+        let purple = LampColor(128.0 / 255, 0, 1)
+        let normalPurple = purple.lit(at: 100)
+        let directionTrolley = TrolleySimulation(defaults: nil)
+        directionTrolley.set(.theme, to: SimulatorTheme.sugarPlum.rawValue)
+        directionTrolley.set(.lighting, to: 100)
+        precondition(directionTrolley.lights.front == normalPurple && directionTrolley.lights.rear == normalPurple)
+        directionTrolley.set(.speed, to: 60)
+        directionTrolley.advance(by: 0.1)
+        precondition(directionTrolley.lights.front == .warmWhite && directionTrolley.lights.rear == normalPurple)
+        directionTrolley.set(.speed, to: -60)
+        advance(directionTrolley, seconds: 0.4)
+        precondition(directionTrolley.motorSpeed < 0 && directionTrolley.lights.front == normalPurple && directionTrolley.lights.rear == .warmWhite)
+        directionTrolley.set(.lighting, to: 50)
+        precondition(directionTrolley.lights.front == purple.lit(at: 50))
+        directionTrolley.set(.lighting, to: 0)
+        precondition(directionTrolley.lights.front == .black && directionTrolley.lights.rear == .black)
+        directionTrolley.set(.lighting, to: 100)
+        directionTrolley.set(.speed, to: 0)
+        advance(directionTrolley, seconds: 1)
+        precondition(!directionTrolley.moving && directionTrolley.lights.front == normalPurple && directionTrolley.lights.rear == normalPurple)
+        let idleTrolley = TrolleySimulation(defaults: nil)
+        idleTrolley.set(.theme, to: SimulatorTheme.sugarPlum.rawValue)
+        idleTrolley.set(.lighting, to: 100)
+        idleTrolley.set(.volume, to: 0)
+        let idlePlum = idleTrolley.lights.upper
+        advance(idleTrolley, seconds: 2)
+        precondition(idleTrolley.lights.upper == idlePlum)
+        advance(idleTrolley, seconds: 1.5)
+        precondition(idleTrolley.lights.upper.allSatisfy { $0.red < 0.00001 && $0.green < 0.00001 && $0.blue < 0.00001 && $0.whiteChannel == 0 })
+        precondition(idleTrolley.lights.lower.allSatisfy { $0 == lavender.lit(at: 100) })
+        advance(idleTrolley, seconds: 0.5)
+        precondition(zip(idleTrolley.lights.upper, idlePlum).allSatisfy { pair in abs(pair.0.red - pair.1.red) < 0.00001 && abs(pair.0.blue - pair.1.blue) < 0.00001 })
+        idleTrolley.set(.lighting, to: 0)
+        idleTrolley.advance(by: 0.1)
+        precondition((idleTrolley.lights.upper + idleTrolley.lights.lower + [idleTrolley.lights.front, idleTrolley.lights.rear]).allSatisfy { $0 == .black })
+        for level in [0.04, 1.0] {
+            var peak = SugarPlumAnimation()
+            peak.advance(by: 0.1, moving: true, stoppingFade: 1, sourceEnergy: level)
+            precondition(peak.upper(2) == LampColor(1, 0.4, 0.72))
+            precondition(peak.lower(4) == .rgbwWhite)
+            precondition(peak.lower(3).whiteChannel > lavender.whiteChannel && peak.lower(3).whiteChannel < 1)
+            precondition(peak.lower(3) == peak.lower(5) && peak.lower(1) == lavender)
+            peak.advance(by: 0.05, moving: true, stoppingFade: 1, sourceEnergy: 0)
+            precondition(peak.upper(2).red > plum.red && peak.upper(2).red < 1)
+            precondition(peak.lower(4).whiteChannel > lavender.whiteChannel && peak.lower(4).whiteChannel < 1)
+            peak.advance(by: 0.1, moving: true, stoppingFade: 0, sourceEnergy: 0)
+            precondition(peak.upper(2) == plum && peak.lower(4) == lavender)
+            peak.advance(by: 0.1, moving: false, stoppingFade: 1, sourceEnergy: 1)
+            precondition(peak.upper(2) == plum && peak.lower(4) == lavender)
+        }
+        var passengerTwinkles = SugarPlumAnimation()
+        var interiorGroups = Set<Int>()
+        for _ in 0..<8 {
+            passengerTwinkles.advance(by: 0.06, moving: true, stoppingFade: 1, sourceEnergy: 0)
+            passengerTwinkles.advance(by: 0.06, moving: true, stoppingFade: 1, sourceEnergy: 0.4)
+            let heads = (0..<24).filter { passengerTwinkles.lower($0) == .rgbwWhite }
+            precondition(heads.count == 1)
+            let head = heads[0]
+            precondition(head % 3 == 1 && interiorGroups.insert(head / 3).inserted)
+            precondition(passengerTwinkles.upper(head / 3 * 2).red == 1)
+            precondition(passengerTwinkles.lower(head - 1).whiteChannel < 1 && passengerTwinkles.lower(head + 1).whiteChannel < 1)
+        }
+        precondition(interiorGroups.count == 8)
+        let twinkleTrolley = TrolleySimulation(defaults: nil)
+        twinkleTrolley.set(.theme, to: SimulatorTheme.sugarPlum.rawValue)
+        twinkleTrolley.set(.lighting, to: 100)
+        twinkleTrolley.set(.volume, to: 0)
+        twinkleTrolley.set(.speed, to: 60)
+        twinkleTrolley.advance(by: 0.1, energy: 0.04)
+        precondition(twinkleTrolley.lights.upper[2].red == 1 && twinkleTrolley.lights.lower[4] == .rgbwWhite)
+        precondition(twinkleTrolley.musicGain == 0)
+        twinkleTrolley.set(.lighting, to: 50)
+        precondition(twinkleTrolley.lights.upper[2].red == 0.5 && twinkleTrolley.lights.lower[4] == .rgbwWhite.lit(at: 50))
+        twinkleTrolley.set(.lighting, to: 0)
+        precondition((twinkleTrolley.lights.upper + twinkleTrolley.lights.lower).allSatisfy { $0 == .black })
 
         var sugar = SugarPlumAnimation()
         var northern = NorthernLightsAnimation()
@@ -185,7 +305,8 @@ import Foundation
         }
 
         // Space uses the selected control speed for reporting, while its
-        // actual motor ramps to triple that selection, capped at 70% control.
+        // final target is triple that selection, capped at 70% control. The
+        // buildup reaches 30% of final PWM before jumping with the flash.
         let ship = TrolleySimulation(defaults: nil)
         ship.set(.theme, to: SimulatorTheme.space.rawValue)
         ship.set(.lighting, to: 100)
@@ -194,9 +315,15 @@ import Foundation
         ship.set(.speed, to: 5)
         precondition(ship.takeSounds() == ["warp.wav"] && ship.motorSpeed == 0)
         for _ in 0..<13 { ship.advance(by: 0.1) }
-        precondition(abs(ship.motorSpeed - 18.375) < 0.001 && ship.speed == 5 && ship.musicTrack == nil)
-        for _ in 0..<13 { ship.advance(by: 0.1) }
+        precondition(abs(ship.motorSpeed - 5.5125) < 0.001 && ship.speed == 5 && ship.musicTrack == nil)
+        for _ in 0..<12 { ship.advance(by: 0.1) }
+        ship.advance(by: 0.09)
+        let beforeJump = ship.motorSpeed
+        precondition(abs(beforeJump - 36.75 * 0.3 * 2.59 / 2.6) < 0.001 && ship.musicTrack == nil)
+        precondition(!(ship.lights.upper + ship.lights.lower).allSatisfy { $0 == .rgbwWhite })
+        ship.advance(by: 0.01)
         precondition(ship.motorSpeed == 36.75 && ship.speed == 5 && ship.musicTrack == "warp-ambience.mp3")
+        precondition(ship.motorSpeed - beforeJump > 36.75 * 0.7)
         precondition(ship.masterGain == 0 && ship.takeSounds().isEmpty)
         precondition((ship.lights.upper + ship.lights.lower).allSatisfy { $0 == .rgbwWhite })
         precondition(ship.lights.front.whiteChannel > 0 && ship.lights.rear.red > 0)
@@ -233,27 +360,103 @@ import Foundation
         ship.advance(by: 0.1)
         precondition(ship.effectRevision == outRevision && ship.takeSounds().isEmpty) // Let warp-out's tail finish.
 
+        // Both directions and capped control targets jump at the same flash
+        // boundary, with 30% applied after custom PWM limits are mapped.
+        for control in [-100.0, -5.0, 5.0, 100.0] {
+            var launch = SpaceAnimation()
+            let finalPWM = (control < 0 ? -1.0 : 1.0) * (20 + min(70, abs(control) * 3) * 0.6)
+            precondition(launch.command(speed: 0, control: control, minimum: 20, maximum: 80) == .departure)
+            for _ in 0..<259 { precondition(launch.advance(by: 0.01) == .none) }
+            precondition(abs(launch.motorSpeed - finalPWM * 0.3 * 2.59 / 2.6) < 0.001)
+            precondition(launch.phase == .charging && launch.impactFlash() == 0)
+            precondition(launch.advance(by: 0.01) == .ambience)
+            precondition(launch.motorSpeed == finalPWM && launch.impactFlash() == 1)
+        }
+
+        let retargetShip = TrolleySimulation(defaults: nil)
+        retargetShip.set(.theme, to: SimulatorTheme.space.rawValue)
+        retargetShip.set(.speed, to: 5)
+        for _ in 0..<100 { retargetShip.advance(by: 0.01) }
+        let beforeRetarget = retargetShip.motorSpeed
+        let launchRevision = retargetShip.effectRevision
+        _ = retargetShip.takeSounds()
+        retargetShip.set(.speed, to: 10)
+        precondition(retargetShip.motorSpeed == beforeRetarget && retargetShip.effectRevision == launchRevision)
+        for _ in 0..<159 { retargetShip.advance(by: 0.01) }
+        precondition(abs(retargetShip.motorSpeed - (beforeRetarget + (43.5 * 0.3 - beforeRetarget) * 1.59 / 1.6)) < 0.001)
+        precondition(retargetShip.musicTrack == nil && retargetShip.takeSounds().isEmpty)
+        retargetShip.advance(by: 0.01)
+        precondition(retargetShip.motorSpeed == 43.5 && retargetShip.musicTrack == "warp-ambience.mp3")
+        precondition(retargetShip.effectRevision == launchRevision)
+        precondition((retargetShip.lights.upper + retargetShip.lights.lower).allSatisfy { $0 == LampColor.rgbwWhite.lit(at: retargetShip.lighting) })
+
         ship.set(.speed, to: 5)
         ship.advance(by: 0.1)
         ship.set(.speed, to: 0) // Interrupt startup, even before its queued sound is taken.
         precondition(ship.takeSounds() == ["warp-out.wav"] && ship.musicTrack == nil)
         advance(ship, seconds: 3.2)
         ship.set(.speed, to: 5)
-        advance(ship, seconds: 3)
+        advance(ship, seconds: 6) // Let the earlier stop's passenger animation finish.
         _ = ship.takeSounds()
         ship.set(.speed, to: -5)
-        precondition(ship.takeSounds() == ["warp-out.wav"] && ship.musicTrack == nil)
-        advance(ship, seconds: 3)
-        precondition(!ship.moving && ship.boardingRemaining == 0)
-        advance(ship, seconds: 1.1)
-        precondition(ship.takeSounds().filter { $0 != "ding-3.wav" } == ["warp.wav"])
-        advance(ship, seconds: 2.7)
-        precondition(ship.motorSpeed == -36.75 && ship.speed == -5 && ship.musicTrack == "warp-ambience.mp3")
+        precondition(ship.takeSounds() == ["warp-flip.wav"] && ship.musicTrack == "warp-ambience.mp3")
+        ship.advance(by: 0.1)
+        precondition(ship.motorSpeed == 31.75)
+        let flipRevision = ship.effectRevision
+        ship.set(.speed, to: -5)
+        ship.set(.speed, to: -10) // A new magnitude while still moving forward is not another flip.
+        precondition(ship.takeSounds().isEmpty && ship.effectRevision == flipRevision)
+        var previousSpeed = ship.motorSpeed
+        for _ in 0..<180 {
+            ship.advance(by: 0.01)
+            precondition(abs(ship.motorSpeed - previousSpeed) <= 0.50001)
+            precondition(ship.musicTrack == "warp-ambience.mp3" && ship.boardingRemaining == 0)
+            precondition(!(ship.lights.upper + ship.lights.lower).allSatisfy { $0 == .rgbwWhite })
+            previousSpeed = ship.motorSpeed
+        }
+        precondition(ship.takeSounds().allSatisfy { $0 == "ding-3.wav" })
+        precondition(ship.motorSpeed == -43.5 && ship.speed == -10)
         let beforeThemeChange = ship.effectRevision
         ship.set(.theme, to: SimulatorTheme.basic.rawValue)
         precondition(ship.effectRevision > beforeThemeChange && ship.musicTrack == nil)
         ship.set(.theme, to: SimulatorTheme.space.rawValue)
         precondition(ship.musicTrack == "warp-ambience.mp3" && ship.takeSounds().allSatisfy { $0 == "ding-3.wav" })
+
+        // Exact zero during a normal reversal keeps the ambience and never boards passengers.
+        let crossoverShip = TrolleySimulation(defaults: nil)
+        crossoverShip.set(.speed, to: 100)
+        for _ in 0..<10 { crossoverShip.advance(by: 0.1) }
+        precondition(crossoverShip.motorSpeed == 50)
+        _ = crossoverShip.takeSounds()
+        crossoverShip.set(.theme, to: SimulatorTheme.space.rawValue)
+        crossoverShip.set(.speed, to: -100)
+        precondition(crossoverShip.takeSounds() == ["warp-flip.wav"])
+        for _ in 0..<10 { crossoverShip.advance(by: 0.1) }
+        precondition(crossoverShip.motorSpeed == 0 && crossoverShip.speed == -100)
+        precondition(crossoverShip.musicTrack == "warp-ambience.mp3" && crossoverShip.boardingRemaining == 0)
+        crossoverShip.advance(by: 0.1)
+        precondition(crossoverShip.motorSpeed == -5 && crossoverShip.musicTrack == "warp-ambience.mp3")
+
+        // Reversing during startup replaces the charge, and an opposite command during Stop flips too.
+        let flipShip = TrolleySimulation(defaults: nil)
+        flipShip.set(.theme, to: SimulatorTheme.space.rawValue)
+        flipShip.set(.speed, to: 5)
+        for _ in 0..<5 { flipShip.advance(by: 0.1) }
+        let chargingSpeed = flipShip.motorSpeed
+        flipShip.set(.speed, to: -5)
+        precondition(flipShip.takeSounds() == ["warp-flip.wav"] && flipShip.musicTrack == "warp-ambience.mp3")
+        flipShip.advance(by: 0.1)
+        precondition(abs(flipShip.motorSpeed - (chargingSpeed - 5)) < 0.001)
+        advance(flipShip, seconds: 3)
+        precondition(flipShip.motorSpeed == -36.75 && flipShip.takeSounds().allSatisfy { $0 == "ding-3.wav" })
+        flipShip.set(.speed, to: 0)
+        precondition(flipShip.takeSounds() == ["warp-out.wav"] && flipShip.musicTrack == nil)
+        advance(flipShip, seconds: 1)
+        let stoppingSpeed = flipShip.motorSpeed
+        flipShip.set(.speed, to: 5)
+        precondition(flipShip.takeSounds() == ["warp-flip.wav"] && flipShip.motorSpeed == stoppingSpeed)
+        flipShip.advance(by: 0.1)
+        precondition(abs(flipShip.motorSpeed - (stoppingSpeed + 5)) < 0.001 && flipShip.musicTrack == "warp-ambience.mp3")
 
         let autoShip = TrolleySimulation(defaults: nil)
         autoShip.set(.theme, to: SimulatorTheme.space.rawValue)

@@ -4,16 +4,18 @@ import Foundation
 struct SpaceAnimation {
     enum Phase: Int { case idle, charging, jump, cruise, arrival }
     enum Sound: Int {
-        case none, departure, ambience, arrival, cancel
+        case none, departure, ambience, arrival, cancel, reverse
         var filename: String? {
             switch self {
             case .departure: "warp.wav"
             case .arrival: "warp-out.wav"
+            case .reverse: "warp-flip.wav"
             default: nil
             }
         }
     }
     static let chargeSeconds = 2.6
+    static let chargeSpeedFraction = 0.3
     static let stopSeconds = 3.0
     static let arrivalClipSeconds = Double(44786) / 11025
     private(set) var phase = Phase.idle
@@ -66,11 +68,11 @@ struct SpaceAnimation {
             if phase == .arrival || (previous == 0 && speed == 0) { return .none }
             return arrive()
         }
-        if phase == .arrival {
-            if speed * requested <= 0 { return .none }
-            return depart()
+        if previous * requested < 0 || (previous == 0 && speed * requested < 0) {
+            phase = .cruise; age = 0; ambience = true
+            return .reverse
         }
-        if speed * requested < 0 || previous * requested < 0 { return arrive() }
+        if phase == .arrival { return depart() }
         if previous == 0 || phase == .idle { return depart() }
         if changed && phase == .charging {
             rampStart = motorSpeed; rampAge = 0
@@ -87,8 +89,9 @@ struct SpaceAnimation {
             if phase == .charging {
                 rampAge += dt
                 let progress = max(0, min(1, rampAge / rampSeconds))
-                motorSpeed = rampStart + (target - rampStart) * progress
-                if rampAge + 0.00001 >= rampSeconds { motorSpeed = target }
+                let chargeTarget = target * Self.chargeSpeedFraction
+                motorSpeed = rampStart + (chargeTarget - rampStart) * progress
+                if age + 0.00001 >= Self.chargeSeconds { motorSpeed = target }
             } else {
                 motorSpeed += max(-50 * dt, min(50 * dt, target - motorSpeed))
             }
@@ -101,7 +104,6 @@ struct SpaceAnimation {
             motorSpeed = rampStart * (1 - max(0, min(1, age / Self.stopSeconds)))
             if age + 0.00001 >= Self.stopSeconds { motorSpeed = 0 }
             if motorSpeed == 0 && requested == 0 { phase = .idle }
-            else if motorSpeed == 0 && age + 0.00001 >= Self.arrivalClipSeconds { sound = depart() }
         } else if phase == .cruise {
             motorSpeed += max(-50 * dt, min(50 * dt, target - motorSpeed))
         } else { motorSpeed = 0 }

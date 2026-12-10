@@ -2,14 +2,22 @@ import Foundation
 
 /// Mirrors src/HolidayAnimations.h; all colors precede gamma and global Lighting.
 struct SugarPlumAnimation {
+    static let breathSeconds = 4.0
+    static let breathDipSeconds = 1.0
+    private var idleTime = 0.0
     private var energy = 0.0, previousEnergy = 0.0, motion = 0.0, sinceTinkle = 10.0
     private var ages = [Double](repeating: 10, count: 8)
     private var strengths = [Double](repeating: 0, count: 8)
     private var nextTinkle = 0
 
     mutating func advance(by delta: Double, moving: Bool, stoppingFade: Double, sourceEnergy: Double) {
-        guard moving else { self = Self(); return }
         let dt = max(0, min(0.1, delta))
+        guard moving else {
+            let nextIdleTime = (idleTime + dt).truncatingRemainder(dividingBy: Self.breathSeconds)
+            self = Self(); idleTime = nextIdleTime
+            return
+        }
+        idleTime = 0
         let level = max(0, min(1, sourceEnergy))
         sinceTinkle += dt
         for i in ages.indices { ages[i] += dt }
@@ -19,7 +27,7 @@ struct SugarPlumAnimation {
             let positions = [1, 5, 3, 7, 0, 4, 2, 6]
             let group = positions[nextTinkle]
             ages[group] = 0
-            strengths[group] = 0.7 + 0.3 * level
+            strengths[group] = 1
             nextTinkle = (nextTinkle + 1) % 8
             sinceTinkle = 0
         }
@@ -31,17 +39,29 @@ struct SugarPlumAnimation {
         strengths[group] * exp(-ages[group] / (0.11 + 0.14 * energy)) * motion
     }
 
+    func upperPulse(_ index: Int) -> Double {
+        let group = index / 2
+        let distance = Double(index) - Double(group) * 2
+        return tinkle(group) * exp(-distance * distance / 0.605)
+    }
+
     func upper(_ index: Int) -> LampColor {
         let group = index / 2
-        let distance = Double(index) - (Double(group) * 2 + 0.3)
-        let pulse = tinkle(group) * exp(-distance * distance / 0.605)
         let accent = group % 2 != 0 ? LampColor(1, 0.4, 0.72) : LampColor(1, 0.7, 0.2)
-        return LampColor(0.36, 0.025, 0.5).mixed(with: accent, amount: pulse)
+        let dip = max(0, min(1, (idleTime - (Self.breathSeconds - Self.breathDipSeconds)) / Self.breathDipSeconds))
+        let breath = 0.5 + 0.5 * cos(dip * 2 * .pi)
+        return LampColor(0.36, 0.025, 0.5).scaled(breath).mixed(with: accent, amount: upperPulse(index))
+    }
+
+    func lowerPulse(_ index: Int) -> Double {
+        let group = index / 3
+        let distance = Double(index) - (Double(group) * 3 + 1)
+        return tinkle(group) * exp(-distance * distance / 0.605)
     }
 
     func lower(_ index: Int) -> LampColor {
-        LampColor(0.45, 0.28, 0.65, white: 0.18)
-            .mixed(with: LampColor(0.7, 0.8, 1, white: 0.4), amount: tinkle(index / 3) * 0.26)
+        return LampColor(0.45, 0.28, 0.65, white: 0.18)
+            .mixed(with: .rgbwWhite, amount: lowerPulse(index))
     }
 }
 

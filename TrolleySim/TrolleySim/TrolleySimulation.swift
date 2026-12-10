@@ -226,13 +226,13 @@ final class TrolleySimulation {
         speed == 0 && lastMovingTarget != 0 ? min(1, abs(motorSpeed / lastMovingTarget)) : 1
     }
     var musicGain: Double {
-        guard moving else { return 0 }
         if theme == .space { return masterGain }
+        guard moving else { return 0 }
         return masterGain * (theme == .storm ? 0.2 : 1) * stoppingFade
     }
     var musicTrack: String? {
+        if theme == .space { return space.ambience ? theme.music : nil }
         guard moving else { return nil }
-        if theme == .space && !space.ambience { return nil }
         return theme.music
     }
     var motionLabel: String {
@@ -476,8 +476,11 @@ final class TrolleySimulation {
             frame.lower[i] = color.lit(at: lighting)
         }
         let leading = theme == .party ? LampColor.hue(themeTime * 0.5) : .warmWhite
-        frame.front = (motorSpeed > 0 ? leading : .red).lit(at: lighting)
-        frame.rear = (motorSpeed < 0 ? leading : .red).lit(at: lighting)
+        let trailing = theme == .sugarPlum ? LampColor(128.0 / 255, 0, 1) : .red
+        frame.front = (motorSpeed > 0 ? leading : trailing)
+            .lit(at: lighting)
+        frame.rear = (motorSpeed < 0 ? leading : trailing)
+            .lit(at: lighting)
         if theme == .emergency && moving && Int(themeTime * 8) % 2 == 0 {
             frame.front = .black; frame.rear = .black
         }

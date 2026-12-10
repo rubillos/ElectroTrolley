@@ -13,6 +13,7 @@
   "files": [
     { "kind": "folder", "path": "TrolleySim", "target-membership": [ "TrolleySim" ] },
     { "path": "../TrolleyApp/TrolleyApp/TrolleyProtocol.swift", "target-membership": [ "TrolleySim/compile-sources" ] },
+    { "path": "../TrolleyApp/TrolleyApp/MotionButtonStyle.swift", "target-membership": [ "TrolleySim/compile-sources" ] },
     {
       "kind": "group",
       "name": "Products",

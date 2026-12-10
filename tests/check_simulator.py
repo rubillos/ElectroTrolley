@@ -11,6 +11,33 @@ import wave
 root = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix="trolley-simulator-") as temporary:
     folder = Path(temporary)
+    firmware = (root / "src/main.cpp").read_text()
+    pixel_type = re.search(r"^struct TrolleyPixel \{.*?^\};", firmware, re.M | re.S)
+    assert pixel_type, "Missing firmware pixel type"
+    pixel_constants = []
+    for name in ("ledBrightness", "gammaLED"):
+        constant = re.search(rf"^constexpr [^\n]*\b{name}\s*=\s*[^;]+;", firmware, re.M)
+        assert constant, f"Missing firmware pixel constant: {name}"
+        pixel_constants.append(constant.group())
+    (folder / "PixelTypesFirmware.inc").write_text(pixel_type.group() + "\n" + "\n".join(pixel_constants))
+    pixel_functions = []
+    for name in ("RGBWPixel", "HSVPixel", "buildGammaTable", "correctedPixel", "musicThemePixel", "clamp8", "sugarPlumPixel", "updateStrip", "setPixel", "wrapToRange", "updateDirectionPixels"):
+        function = re.search(rf"^(?:template[^\n]*\n)?[^\n]*\b{name}\([^\n]*\) \{{.*?^\}}", firmware, re.M | re.S)
+        assert function, f"Missing firmware pixel function: {name}"
+        line = firmware[:function.start()].count("\n") + 1
+        pixel_functions.append(f'#line {line} "src/main.cpp"\n{function.group()}')
+        if name == "HSVPixel":
+            colors = re.findall(r"^TrolleyPixel color\w+\s*=\s*[^\n]+;", firmware, re.M)
+            assert colors, "Missing firmware pixel colors"
+            pixel_functions.append("\n".join(colors))
+    (folder / "PixelOutputFirmware.inc").write_text("\n\n".join(pixel_functions))
+    pixel_output = folder / "sugar-plum-output-checks"
+    subprocess.run([
+        "c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+        "-fsanitize=address,undefined", "-I", str(root / "src"), "-I", temporary,
+        str(root / "tests/sugar_plum_output_checks.cpp"), "-o", str(pixel_output),
+    ], check=True)
+    subprocess.run([str(pixel_output)], check=True)
     executable = folder / "simulator-checks"
     cpp = folder / "winter-bells-checks"
     fixture = folder / "winter-bells.txt"
@@ -73,15 +100,18 @@ music = re.findall(r'case \.\w+: "([^"\n]+\.mp3)"', (assets / "TrolleySimulation
 for name in music:
     assert (assets / "Audio" / name).is_file(), f"Missing bundled music: {name}"
     assert f'"/{name}"' in (root / "src/main.cpp").read_text(), f"Missing firmware music: {name}"
-for name in ("warp.wav", "warp-out.wav", "warp-ambience.mp3"):
+for name in ("warp.wav", "warp-out.wav", "warp-flip.wav", "warp-ambience.mp3"):
     assert (assets / "Audio" / name).is_file(), f"Missing bundled Space audio: {name}"
     assert f'"/{name}"' in (root / "src/main.cpp").read_text(), f"Missing firmware Space audio: {name}"
-for name in ("warp.wav", "warp-out.wav"):
+for name in ("warp.wav", "warp-out.wav", "warp-flip.wav"):
     with wave.open(str(root / "data" / name)) as audio:
         assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (1, 2, 11025)
-        assert audio.getnframes() / audio.getframerate() >= (2.6 if name == "warp.wav" else 3)
+        if name != "warp-flip.wav":
+            assert audio.getnframes() / audio.getframerate() >= (2.6 if name == "warp.wav" else 3)
+        else:
+            assert audio.getnframes() > 0
         if name == "warp-out.wav":
-            assert audio.getnframes() == 44786, "Update the Space reversal tail duration for the new clip"
+            assert audio.getnframes() == 44786, "Update the Space stop tail duration for the new clip"
 for name in ("warp-departure.wav", "warp-reverse.wav", "warp-arrival.wav"):
     assert not (root / "data" / name).exists() and not (assets / "Audio" / name).exists()
 print("Simulator theme catalog and bundled artwork/audio match the firmware resources.")

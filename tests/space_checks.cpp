@@ -27,9 +27,14 @@ int main(int argc, char** argv) {
     Space::Animation warp;
     assert(warp.command(0, 5) == Sound::departure);
     assert(advance(warp, 130).empty());
-    assert(near(warp.motorSpeed, 36.75f / 2) && !warp.ambience);
-    assert(advance(warp, 130) == std::vector<Sound>{Sound::ambience});
+    assert(near(warp.motorSpeed, 36.75f * 0.3f / 2) && !warp.ambience);
+    assert(advance(warp, 129).empty());
+    const float beforeJump = warp.motorSpeed;
+    assert(near(beforeJump, 36.75f * 0.3f * 2.59f / 2.6f));
+    assert(warp.phase == Phase::charging && warp.impactFlash() == 0);
+    assert(advance(warp, 1) == std::vector<Sound>{Sound::ambience});
     assert(near(warp.motorSpeed, 36.75f) && warp.requested == 5 && warp.phase == Phase::jump);
+    assert(warp.motorSpeed - beforeJump > 36.75f * 0.7f);
     for (unsigned i = 0; i < 16; ++i) assert(white(warp.upper(i)));
     for (unsigned i = 0; i < 24; ++i) assert(white(warp.lower(i)));
     advance(warp, 4);
@@ -53,24 +58,62 @@ int main(int argc, char** argv) {
     assert(warp.motorSpeed == 0 && warp.phase == Phase::idle);
     assert(Space::arrivalClipSeconds > Space::stopSeconds); // Sound tail finishes independently.
 
+    // The 30% buildup is a fraction of final mapped PWM, including reverse
+    // departures, the 70% control cap, and custom motor limits.
+    for (float control : {-100.0f, -5.0f, 5.0f, 100.0f}) {
+        warp.reset();
+        const float finalPWM = Space::Animation::boostedPWM(control, 20, 80);
+        assert(warp.command(0, control, 20, 80) == Sound::departure);
+        assert(advance(warp, 259).empty());
+        assert(near(warp.motorSpeed, finalPWM * 0.3f * 2.59f / 2.6f));
+        assert(warp.phase == Phase::charging && warp.impactFlash() == 0);
+        assert(advance(warp, 1) == std::vector<Sound>{Sound::ambience});
+        assert(near(warp.motorSpeed, finalPWM) && warp.impactFlash() == 1);
+    }
+
     // Retarget a charging trip without replaying warp.wav or moving its cue.
     warp.reset();
     warp.command(0, 5);
     advance(warp, 100);
     const auto before = warp.motorSpeed;
     assert(warp.command(before, 10) == Sound::none && warp.motorSpeed == before);
-    assert(advance(warp, 160) == std::vector<Sound>{Sound::ambience});
+    assert(advance(warp, 159).empty());
+    assert(near(warp.motorSpeed, before + (43.5f * 0.3f - before) * 1.59f / 1.6f));
+    assert(warp.phase == Phase::charging && warp.impactFlash() == 0);
+    assert(advance(warp, 1) == std::vector<Sound>{Sound::ambience});
     assert(near(warp.motorSpeed, 43.5f) && warp.phase == Phase::jump);
 
-    // Reverse only after the three-second stop and the rest of warp-out.
-    assert(warp.command(warp.motorSpeed, -5) == Sound::arrival);
+    // Reversal plays one flip and follows the normal 50 PWM points/s ramp,
+    // keeping ambience without warp-out, another startup, or a white flash.
+    assert(warp.command(warp.motorSpeed, -5) == Sound::reverse);
+    assert(warp.phase == Phase::cruise && warp.ambience && near(warp.motorSpeed, 43.5f));
+    assert(advance(warp, 50).empty());
+    assert(near(warp.motorSpeed, 18.5f));
+    assert(warp.command(warp.motorSpeed, -5) == Sound::none);
+    assert(warp.command(warp.motorSpeed, -10) == Sound::none); // Still physically moving forward.
+    assert(advance(warp, 37).empty());
+    assert(near(warp.motorSpeed, 0) && warp.phase == Phase::cruise && warp.ambience);
+    for (unsigned frame = 0; frame < 87; ++frame) {
+        assert(warp.advance(0.01f) == Sound::none);
+        assert(warp.impactFlash() == 0 && warp.phase == Phase::cruise && warp.ambience);
+    }
+    assert(near(warp.motorSpeed, -43.5f));
+
+    // A flip during startup replaces its remaining timed ramp immediately.
+    warp.reset(); warp.command(0, 5); advance(warp, 50);
+    const auto chargingSpeed = warp.motorSpeed;
+    assert(warp.command(chargingSpeed, -5) == Sound::reverse);
+    assert(warp.motorSpeed == chargingSpeed && warp.ambience);
+    assert(advance(warp, 10).empty());
+    assert(near(warp.motorSpeed, chargingSpeed - 5));
     assert(advance(warp, 300).empty());
-    assert(warp.motorSpeed == 0 && warp.phase == Phase::arrival);
-    assert(advance(warp, 106).empty());
-    assert(advance(warp, 1) == std::vector<Sound>{Sound::departure});
-    assert(warp.phase == Phase::charging && warp.motorSpeed == 0);
-    assert(advance(warp, 260) == std::vector<Sound>{Sound::ambience});
-    assert(near(warp.motorSpeed, -36.75f));
+    assert(near(warp.motorSpeed, -36.75f) && warp.impactFlash() == 0);
+
+    // Flipping a target back before the motor crosses zero is another reversal.
+    assert(warp.command(warp.motorSpeed, 5) == Sound::reverse);
+    advance(warp, 10);
+    assert(warp.command(warp.motorSpeed, -5) == Sound::reverse);
+    assert(advance(warp, 100).empty() && near(warp.motorSpeed, -36.75f));
 
     // The physical lead delays both acceleration and the flash. Ambience is
     // queued ahead of the flash by that same lead, for an audible handoff.
@@ -80,13 +123,18 @@ int main(int argc, char** argv) {
     float flashAt = 0, ambienceAt = 0;
     for (unsigned frame = 1; frame <= 400; ++frame) {
         const float elapsed = frame * 0.01f;
+        const float previousPWM = warp.motorSpeed;
         const auto sound = warp.advance(0.01f);
         if (sound == Sound::ambience) ambienceAt = elapsed;
         if (elapsed < latency) assert(warp.motorSpeed == 0);
-        if (elapsed < latency + 2.6f) assert(warp.impactFlash() == 0);
+        if (elapsed < latency + 2.6f) {
+            assert(warp.impactFlash() == 0 && warp.motorSpeed <= 61.5f * 0.3f);
+            assert(near(warp.motorSpeed, 61.5f * 0.3f * std::max(0.0f, elapsed - latency) / 2.6f));
+        }
         if (flashAt == 0 && warp.impactFlash() == 1) {
             flashAt = elapsed;
             assert(warp.motorSpeed == 61.5f);
+            assert(previousPWM <= 61.5f * 0.3f && warp.motorSpeed - previousPWM >= 61.5f * 0.7f);
         }
     }
     assert(near(ambienceAt, 2.6f));
@@ -98,6 +146,24 @@ int main(int argc, char** argv) {
     assert(warp.motorSpeed > 0);
     advance(warp, 1);
     assert(warp.motorSpeed == 0);
+
+    // Normal reversal has no hardware audio lead or stop-tail pause.
+    warp.reset(61.5f, 100, 30, 75, latency);
+    assert(warp.command(warp.motorSpeed, -100, 30, 75, latency) == Sound::reverse);
+    advance(warp, 10);
+    assert(near(warp.motorSpeed, 56.5f) && warp.ambience);
+    assert(advance(warp, 236).empty());
+    assert(near(warp.motorSpeed, -61.5f) && warp.phase == Phase::cruise);
+
+    // Stop still has its timed ramp; an opposite command replaces it with a flip.
+    assert(warp.command(warp.motorSpeed, 0) == Sound::arrival);
+    advance(warp, 100);
+    const auto stoppingSpeed = warp.motorSpeed;
+    assert(warp.command(stoppingSpeed, 5) == Sound::reverse);
+    assert(warp.motorSpeed == stoppingSpeed && warp.phase == Phase::cruise && warp.ambience);
+    advance(warp, 10);
+    assert(near(warp.motorSpeed, stoppingSpeed + 5));
+    assert(warp.command(warp.motorSpeed, 5) == Sound::none);
 
     // Interrupt a departure, then override a stop without an instantaneous PWM jump.
     warp.reset(); warp.command(0, 5); advance(warp, 50);
@@ -126,8 +192,15 @@ int main(int argc, char** argv) {
             case 200: control = 10; command = true; break;
             case 400: control = 40; command = true; break;
             case 500: control = -5; command = true; break;
+            case 510: control = -5; command = true; break;
+            case 520: control = -10; command = true; break;
+            case 530: control = 5; command = true; break;
+            case 540: control = -5; command = true; break;
             case 1300: case 1800: case 2800: control = 0; command = true; break;
+            case 1400: control = 5; command = true; break;
+            case 1500: control = 0; command = true; break;
             case 1750: control = -30; command = true; break;
+            case 1760: control = 20; command = true; break;
             case 1900: control = 20; command = true; break;
             case 2500: beforePWM = 55; control = 20; minimum = 10; maximum = 65; reset = true; break;
             case 2600: minimum = 15; maximum = 75; command = true; break;

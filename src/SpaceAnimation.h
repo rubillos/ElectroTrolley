@@ -9,8 +9,9 @@ namespace Space {
 using Color = WinterBells::Color;
 using WinterBells::mix;
 enum class Phase { idle, charging, jump, cruise, arrival };
-enum class Sound { none, departure, ambience, arrival, cancel };
+enum class Sound { none, departure, ambience, arrival, cancel, reverse };
 constexpr float chargeSeconds = 2.6f;
+constexpr float chargeSpeedFraction = 0.3f;
 constexpr float stopSeconds = 3.0f;
 constexpr float arrivalClipSeconds = 44786.0f / 11025;
 
@@ -77,14 +78,16 @@ struct Animation {
             if (phase == Phase::arrival || (previous == 0 && speed == 0)) return Sound::none;
             return arrive();
         }
-        if (phase == Phase::arrival) {
-            // A reversal finishes warp-out before launching in the new
-            // direction. A manual command back in the current direction can
-            // interrupt it with a fresh departure, without a PWM discontinuity.
-            if (speed * requested <= 0) return Sound::none;
-            return depart();
+        if (previous * requested < 0 || (previous == 0 && speed * requested < 0)) {
+            // Flip straight through zero using the normal cruise ramp. Base
+            // the cue on the command change, so edits during the ramp do not
+            // keep replaying it while physical motion still opposes the target.
+            phase = Phase::cruise;
+            age = 0;
+            ambience = true;
+            return Sound::reverse;
         }
-        if (speed * requested < 0 || previous * requested < 0) return arrive();
+        if (phase == Phase::arrival) return depart();
         if (previous == 0 || phase == Phase::idle) return depart();
         if (changed && phase == Phase::charging) {
             rampStart = motorSpeed;
@@ -104,8 +107,11 @@ struct Animation {
             if (phase == Phase::charging) {
                 rampAge += audibleAge() - previousAudioAge;
                 const float progress = std::clamp(rampAge / rampSeconds, 0.0f, 1.0f);
-                motorSpeed = rampStart + (target - rampStart) * progress;
-                if (rampAge + 0.00001f >= rampSeconds) motorSpeed = target;
+                const float chargeTarget = target * chargeSpeedFraction;
+                motorSpeed = rampStart + (chargeTarget - rampStart) * progress;
+                // The remaining speed arrives as a warp jump on the same
+                // compensated frame as the impact flash, never before it.
+                if (audibleAge() + 0.00001f >= chargeSeconds) motorSpeed = target;
             } else {
                 motorSpeed += std::clamp(target - motorSpeed, -50 * dt, 50 * dt);
             }
@@ -121,7 +127,6 @@ struct Animation {
             motorSpeed = rampStart * (1 - std::clamp(audibleAge() / stopSeconds, 0.0f, 1.0f));
             if (audibleAge() + 0.00001f >= stopSeconds) motorSpeed = 0;
             if (motorSpeed == 0 && requested == 0) phase = Phase::idle;
-            else if (motorSpeed == 0 && audibleAge() + 0.00001f >= arrivalClipSeconds) sound = depart();
         } else if (phase == Phase::cruise) {
             motorSpeed += std::clamp(target - motorSpeed, -50 * dt, 50 * dt);
         } else {

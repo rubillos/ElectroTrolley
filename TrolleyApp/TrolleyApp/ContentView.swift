@@ -173,7 +173,7 @@ struct ContentView: View {
                     .scaleEffect(x: -1, y: 1)
                     .frame(width: 20)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(MotionButtonStyle())
             .accessibilityLabel("Reverse")
             .accessibilityHint("Sets reverse speed to \(trolley.value(for: .defaultSpeed)) percent and turns off Auto")
 
@@ -182,7 +182,7 @@ struct ContentView: View {
             } label: {
                 Image(systemName: "stop.fill").frame(width: 20)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(MotionButtonStyle())
             .accessibilityLabel("Stop")
             .accessibilityHint("Stops the trolley and turns off Auto")
 
@@ -191,7 +191,7 @@ struct ContentView: View {
             } label: {
                 Image(systemName: "play.fill").frame(width: 20)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(MotionButtonStyle())
             .accessibilityLabel("Forward")
             .accessibilityHint("Sets forward speed to \(trolley.value(for: .defaultSpeed)) percent and turns off Auto")
         }

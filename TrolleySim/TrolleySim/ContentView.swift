@@ -130,32 +130,17 @@ struct ContentView: View {
                 }
             }
             Divider()
-            HStack(spacing: 8) {
-                Button { setManualSpeed(-5) } label: {
-                    Image(systemName: "play.fill")
-                        .scaleEffect(x: -1, y: 1)
-                        .frame(width: 20)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    speedButtons
+                    Spacer(minLength: 0)
+                    autoControl
                 }
-                .accessibilityLabel("Reverse")
-                .accessibilityHint("Sets reverse speed to 5 percent and turns off Auto")
-                .help("Reverse")
-                Button { setManualSpeed(0) } label: {
-                    Image(systemName: "stop.fill").frame(width: 20)
+                VStack(alignment: .trailing, spacing: 14) {
+                    speedButtons.frame(maxWidth: .infinity, alignment: .leading)
+                    autoControl
                 }
-                .accessibilityLabel("Stop")
-                .accessibilityHint("Stops the trolley and turns off Auto")
-                .help("Stop")
-                Button { setManualSpeed(5) } label: {
-                    Image(systemName: "play.fill").frame(width: 20)
-                }
-                .accessibilityLabel("Forward")
-                .accessibilityHint("Sets forward speed to 5 percent and turns off Auto")
-                .help("Forward")
-                Spacer(minLength: 0)
-                Toggle("Auto", isOn: Binding(get: { trolley.automatic }, set: { trolley.set(.auto, to: $0 ? 1 : 0) }))
-                    .toggleStyle(.switch).fixedSize()
             }
-            .buttonStyle(.bordered)
             VStack(spacing: 5) {
                 HStack {
                     Label("Speed", systemImage: "speedometer")
@@ -181,6 +166,38 @@ struct ContentView: View {
             percentageSlider("Lighting", symbol: "lightbulb.fill", setting: .lighting)
             percentageSlider("Volume", symbol: "speaker.wave.2.fill", setting: .volume)
         }
+    }
+
+    private var speedButtons: some View {
+        HStack(spacing: 8) {
+            Button { setManualSpeed(-5) } label: {
+                Image(systemName: "play.fill")
+                    .scaleEffect(x: -1, y: 1)
+                    .frame(width: 20)
+            }
+            .accessibilityLabel("Reverse")
+            .accessibilityHint("Sets reverse speed to 5 percent and turns off Auto")
+            .help("Reverse")
+            Button { setManualSpeed(0) } label: {
+                Image(systemName: "stop.fill").frame(width: 20)
+            }
+            .accessibilityLabel("Stop")
+            .accessibilityHint("Stops the trolley and turns off Auto")
+            .help("Stop")
+            Button { setManualSpeed(5) } label: {
+                Image(systemName: "play.fill").frame(width: 20)
+            }
+            .accessibilityLabel("Forward")
+            .accessibilityHint("Sets forward speed to 5 percent and turns off Auto")
+            .help("Forward")
+        }
+        .buttonStyle(MotionButtonStyle())
+        .fixedSize()
+    }
+
+    private var autoControl: some View {
+        Toggle("Auto", isOn: Binding(get: { trolley.automatic }, set: { trolley.set(.auto, to: $0 ? 1 : 0) }))
+            .toggleStyle(.switch).fixedSize()
     }
 
     private func setManualSpeed(_ value: Int) {

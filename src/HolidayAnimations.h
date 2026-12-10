@@ -13,6 +13,9 @@ inline Color scale(Color color, float gain) {
 }
 
 struct SugarPlum {
+    static constexpr float breathSeconds = 4;
+    static constexpr float breathDipSeconds = 1;
+    float idleTime = 0;
     float energy = 0, previousEnergy = 0, motion = 0, sinceTinkle = 10;
     float ages[8] = {10, 10, 10, 10, 10, 10, 10, 10};
     float strengths[8] = {};
@@ -21,8 +24,14 @@ struct SugarPlum {
     void reset() { *this = SugarPlum{}; }
 
     void advance(float delta, bool moving, float stoppingFade, float sourceEnergy) {
-        if (!moving) { reset(); return; }
         const float dt = std::clamp(delta, 0.0f, 0.1f);
+        if (!moving) {
+            const float nextIdleTime = std::fmod(idleTime + dt, breathSeconds);
+            reset();
+            idleTime = nextIdleTime;
+            return;
+        }
+        idleTime = 0;
         const float level = std::clamp(sourceEnergy, 0.0f, 1.0f);
         sinceTinkle += dt;
         for (auto& age : ages) age += dt;
@@ -32,7 +41,7 @@ struct SugarPlum {
             constexpr unsigned positions[] = {1, 5, 3, 7, 0, 4, 2, 6};
             const unsigned group = positions[nextTinkle];
             ages[group] = 0;
-            strengths[group] = 0.7f + 0.3f * level;
+            strengths[group] = 1;
             nextTinkle = (nextTinkle + 1) % 8;
             sinceTinkle = 0;
         }
@@ -44,17 +53,30 @@ struct SugarPlum {
         return strengths[group] * std::exp(-ages[group] / (0.11f + 0.14f * energy)) * motion;
     }
 
+    float upperPulse(unsigned index) const {
+        const unsigned group = index / 2;
+        const float distance = float(index) - float(group) * 2;
+        return tinkle(group) * std::exp(-distance * distance / 0.605f);
+    }
+
     Color upper(unsigned index) const {
         const unsigned group = index / 2;
-        const float distance = float(index) - (float(group) * 2 + 0.3f);
-        const float pulse = tinkle(group) * std::exp(-distance * distance / 0.605f);
         const Color accent = group % 2 ? Color{1, 0.4f, 0.72f, 0} : Color{1, 0.7f, 0.2f, 0};
-        return mix({0.36f, 0.025f, 0.5f, 0}, accent, pulse);
+        // Hold purple for most of the cycle, then briefly dip to black and back.
+        const float dip = std::clamp((idleTime - (breathSeconds - breathDipSeconds)) / breathDipSeconds, 0.0f, 1.0f);
+        const float breath = 0.5f + 0.5f * std::cos(dip * 6.28318530718f);
+        return mix(scale({0.36f, 0.025f, 0.5f, 0}, breath), accent, upperPulse(index));
+    }
+
+    float lowerPulse(unsigned index) const {
+        const unsigned group = index / 3;
+        const float distance = float(index) - (float(group) * 3 + 1);
+        return tinkle(group) * std::exp(-distance * distance / 0.605f);
     }
 
     Color lower(unsigned index) const {
         const Color lavender{0.45f, 0.28f, 0.65f, 0.18f};
-        return mix(lavender, {0.7f, 0.8f, 1, 0.4f}, tinkle(index / 3) * 0.26f);
+        return mix(lavender, {1, 1, 1, 1}, lowerPulse(index));
     }
 };
 
