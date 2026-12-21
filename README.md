@@ -1,12 +1,14 @@
 # ElectroTrolley
 
+![ElectroTrolley on its track beneath a Christmas tree, with blue roof lights, illuminated windows, and red end lamps](images/electrotrolley.webp)
+
 ElectroTrolley is an [MTH RailTown O gauge trolley](https://www.mthtrains.com/products/30-5260) rebuilt around an ESP32-S3. Drive it from an iPhone over Bluetooth Low Energy, or let it make automatic trips around a loop. The trolley counts laps using a single track magnet. When it stops, passenger shadows move across the illuminated windows.
 
-<p align="center">
-  <img src="graphics/trolley.png" width="540" alt="Red and cream RailTown Traction Company trolley, seen from the side">
-</p>
-
 ## Try it without hardware
+
+<p align="center">
+  <img src="graphics/trolley.png" width="360" alt="Side view of the red and cream RailTown trolley used in TrolleySim">
+</p>
 
 Open [TrolleySim.xcodeproj](TrolleySim/TrolleySim.xcodeproj) in Xcode and run **TrolleySim** on **My Mac** (macOS 15+), an iPhone or iPad simulator, or an iOS 18+ device. Keep the full checkout together because the simulator shares Swift files with the controller app.
 
