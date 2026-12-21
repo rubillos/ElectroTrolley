@@ -2,7 +2,7 @@
 
 Version 1 follows RGBWings' command/result/state/catalog structure, using a
 separate service so the apps cannot accidentally control each other's devices.
-The firmware uses NimBLE-Arduino 2.5.1; `TrolleyApp` uses CoreBluetooth and SwiftUI.
+The firmware uses [NimBLE-Arduino](../platformio.ini) and `TrolleyApp` uses CoreBluetooth and SwiftUI.
 There is no Wi-Fi or HomeKit dependency.
 
 ## Discovery and connection

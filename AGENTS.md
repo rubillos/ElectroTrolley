@@ -7,7 +7,7 @@ https://www.mthtrains.com/products/30-5260
 
 - The electrical components were removed and replaced with an ESP32-S3 based control board with a DRV8871 motor controller and a MAX98357 i2s audio output board with a built-in audio amplifier. A hall sensor connected to an analog input pin allows sensing a magnet at one point on the track.
 
-- Some details of the project are found in the main.cpp file
+- [README.md](README.md) covers the simulator, hardware connections, firmware and SPIFFS uploads, iPhone setup, and operation. The firmware pin assignments and main loop are in `src/main.cpp`.
 
 - The trolley uses Bluetooth Low Energy (BLE) with a SwiftUI/CoreBluetooth iOS app in `TrolleyApp/`. Its transport follows the related RGBWings project, with a distinct trolley service UUID. HomeKit, HomeSpan, and Wi-Fi control have been removed.
 
